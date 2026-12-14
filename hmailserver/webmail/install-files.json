@@ -99,5 +99,7 @@
   "test/server-security.test.js",
   "test/themes.test.js",
   "test/trusted-browser.test.js",
+  "test/virtual-folder-scan.test.js",
+  "virtual-folder-scan.js",
   "themes.js"
 ]

@@ -25,6 +25,7 @@ import { matchesComposeMailbox, snapshotMailbox } from './compose-mailbox.js';
 import { MessageLimitError, createMessageWorkLimiter, fetchBoundedMessage, parseBoundedMessage } from './message-limits.js';
 import { ImapBusyError, createImapAdmission, createUnreadPoller } from './imap-work.js';
 import { budgetEnvelopeRows, ENVELOPE_IMAP_LIMITS, EnvelopeLimitError, fetchBoundedEnvelopeRows } from './envelope-budget.js';
+import { readUnreadCounts, scanVirtualFolder, VirtualFolderLimitError } from './virtual-folder-scan.js';
 import { networkInterfaces } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -43,6 +44,7 @@ const trustedBrowsers = createTrustedBrowserStore({ secure: () => config.origin.
 const passkeyChallengeLimiter = createAuthLimiter({ maxIpAttempts: 600 });
 const messageWork = createMessageWorkLimiter();
 const imapAdmission = createImapAdmission();
+const virtualScanAdmission = createImapAdmission({ maxActive: 4, maxPerMailbox: 1 });
 const unreadPoller = createUnreadPoller();
 const addressRe = /^[a-z0-9][a-z0-9._+-]{0,63}@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024, files: 3, fields: 20, fieldSize: 2 * 1024 * 1024, parts: 24 } }).array('attachments', 3);
@@ -395,35 +397,12 @@ async function ensureFolders(client) {
 }
 async function folderData(mail, folder) {
   const recentSequences = count => Array.from({ length: Math.min(75, count) }, (_, index) => Math.max(1, count - 74) + index);
-  return withImap(mail, async client => {
+  const virtual = folder === 'Starred' || folder === 'All Mail';
+  const load = () => withImap(mail, async client => {
     const folders = await ensureFolders(client);
-    const virtual = folder === 'Starred' || folder === 'All Mail';
     if (!virtual && !folders.some(f => f.path.toLowerCase() === folder.toLowerCase())) throw new Error('Folder not found');
-    const unread = {};
-    for (const entry of folders) {
-      try { unread[entry.path.toLowerCase()] = (await client.status(entry.path, { unseen: true })).unseen || 0; }
-      catch { unread[entry.path.toLowerCase()] = 0; }
-    }
-    if (virtual) {
-      const messages = [];
-      let count = 0;
-      for (const entry of folders.filter(item => !['junk', 'trash'].includes(item.path.toLowerCase()) && (folder === 'Starred' || item.path.toLowerCase() !== 'drafts'))) {
-        const lock = await client.getMailboxLock(entry.path, { readOnly: true });
-        try {
-          if (folder === 'Starred') {
-            const ids = await client.search({ flagged: true }, { uid: true });
-            count += ids.length;
-            if (ids.length) messages.push(...await fetchBoundedEnvelopeRows(client, ids.slice(-75), { uid: true, sourceFolder: entry.path }));
-          } else {
-            const exists = client.mailbox.exists;
-            count += exists;
-            if (exists) messages.push(...await fetchBoundedEnvelopeRows(client, recentSequences(exists), { sourceFolder: entry.path }));
-          }
-        } finally { lock.release(); }
-      }
-      messages.sort((a, b) => new Date(b.internalDate || 0) - new Date(a.internalDate || 0));
-      return { folders, count, unread, messages: budgetEnvelopeRows(messages.slice(0, 75)) };
-    }
+    if (virtual) return scanVirtualFolder(client, folders, folder);
+    const unread = await readUnreadCounts(client, folders, { selected: folder });
     const lock = await client.getMailboxLock(folder, { readOnly: true });
     try {
       const count = client.mailbox.exists;
@@ -431,6 +410,7 @@ async function folderData(mail, folder) {
       return { folders, count, unread, messages: budgetEnvelopeRows(messages.reverse()) };
     } finally { lock.release(); }
   }, ENVELOPE_IMAP_LIMITS);
+  return virtual ? virtualScanAdmission.run(mail.address, load) : load();
 }
 function cleanComposeHtml(html) {
   return sanitizeHtml(String(html || ''), {
@@ -612,7 +592,9 @@ function mailWorkspace(req, folder, data, selected = null, compose = null, mailS
     reader = `<div class="reader-empty"><div class="empty-art"><div class="empty-letter"></div><div class="empty-envelope"></div></div><h2>Select a message to read</h2><p>Choose an email from the list, or start a new one.</p><a class="empty-compose" href="/mail/compose">${icon('compose', 17)} New message</a></div>`;
   }
   if (selected && req.path === '/mail/message' && !selected.mail._flags?.has('\\Seen')) reader = `<span hidden data-mark-read data-folder="${esc(folder)}" data-uid="${selected.uid}" data-mailbox="${esc(req.session.mail.address)}" data-csrf="${esc(req.session.csrf)}"></span>` + reader;
-  const notice = req.query.message ? `<div class="mail-notice">${esc(String(req.query.message).slice(0, 180))}</div>` : '';
+  const notice = (req.query.message ? `<div class="mail-notice">${esc(String(req.query.message).slice(0, 180))}</div>` : '') +
+    (folder === 'Starred' ? '<div class="mail-notice">Starred shows matches among the newest 500 messages in each folder, across up to 32 folders.</div>' :
+      folder === 'All Mail' ? '<div class="mail-notice">All Mail scans the newest 75 messages in each folder, across up to 32 folders.</div>' : '');
   const toolbar = ribbonChrome(req, folder, data, selected);
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#101115"><link rel="icon" href="/site-logo"><title>${esc(compose ? 'Compose' : selected?.mail.subject || folderName(folder))} · ${esc(config.name)}</title><link rel="stylesheet" href="/app.css?v=20261212-inboxscroll1"><link rel="stylesheet" href="/preferences.css?v=20261126-passkeys1"><link rel="stylesheet" href="/ribbon.css?v=20261207-ribbon"><link rel="stylesheet" href="/accounts.css?v=20261212-accountunread1"><link rel="stylesheet" href="/mail-list.css?v=20261212-unreaddot1">${compose ? '<link rel="stylesheet" href="/composer.css?v=20261211-composescroll2">' : ''}<link rel="stylesheet" href="/message-view.css?v=20261212-messageview1"><link rel="stylesheet" href="/brand.css"></head><body class="work-body${selected || compose ? ' has-reader' : ''}" data-mailbox="${esc(req.session.mail.address)}"><div class="mail-app"><header class="mail-topbar"><a class="brand" href="/mail"><img src="/site-logo" alt=""><span>${esc(config.name)}</span></a><form class="mail-search" method="get" action="/mail">${icon('search', 19)}<input type="hidden" name="folder" value="${esc(folder)}"><input name="q" value="${esc(query)}" placeholder="Search recent messages" aria-label="Search recent messages"></form>${accountSwitcher(req, data.unread.inbox || 0)}</header>${toolbar}${notice}<div class="mail-columns">${sidebar}${listHtml}<section class="reader-pane">${reader}</section></div></div>${folderActionControls(req, trashPath)}${req.path === '/mail/settings' ? settingsPanel(req, folder, mailSettings || { signature: "" }) : ''}<script src="/preferences.js?v=20261126-logincompact1" defer></script><script src="/ribbon.js?v=20261212-messageview1" defer></script><script src="/accounts.js?v=20261212-accountunread1" defer></script><script src="/webauthn-browser.js" defer></script><script src="/passkey-settings.js?v=20261126-passkeys1" defer></script><script src="/folder-actions.js?v=20261127" defer></script><script src="/mail-list.js?v=20261213-readintent1" defer></script><script src="/mail-alerts.js?v=20261212-arrival1" defer></script>${compose ? '<script src="/composer.js?v=20261211-autosave2" defer></script>' : ''}</body></html>`;
 }
@@ -981,6 +963,7 @@ app.use((error, req, res, next) => {
   if (res.headersSent) return next(error);
   if (error instanceof MessageLimitError) return sendPage(req, res, 'Message unavailable', `<p>${esc(error.message)}</p><p><a href="/mail">Back to mail</a></p>`, '', error.status);
   if (error instanceof EnvelopeLimitError) return sendPage(req, res, 'Message list unavailable', `<p>${esc(error.message)}</p><p><a href="/mail">Back to mail</a></p>`, '', error.status);
+  if (error instanceof VirtualFolderLimitError) return sendPage(req, res, 'Mail view unavailable', `<p>${esc(error.message)}</p><p><a href="/mail">Back to mail</a></p>`, '', error.status);
   if (error instanceof ImapBusyError) return sendPage(req, res, 'Mail server busy', `<p>${esc(error.message)}</p><p><a href="/mail">Back to mail</a></p>`, '', 503);
   if (error instanceof multer.MulterError) return sendPage(req, res, 'Attachment limit', '<p>Attach up to three files, each no larger than 4 MB, and try again.</p><p><a href="/mail/compose">Back to compose</a></p>', '', 400);
   sendPage(req, res, 'Mail error', '<p>Could not complete the request. Please try again.</p><p><a href="/">Home</a></p>', '', 500);
