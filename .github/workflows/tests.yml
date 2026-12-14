@@ -100,10 +100,13 @@ jobs:
       - name: Verify bundled Kinode Mail first run
         run: |
           $installDir = Join-Path ${env:ProgramFiles} 'hMailServer\KinodeMail'
-          foreach ($asset in @('KinodeMail.exe', 'KinodeMail.xml', 'KinodeMail-GrantCom.ps1', 'runtime\node.exe', 'app\bundled-start.js', 'app\bundled-hmail.ps1', 'app\empty-hmail-folder.ps1', 'app\bundled-selftest.js', 'app\node_modules\express\package.json')) {
+          foreach ($asset in @('KinodeMail.exe', 'KinodeMail.xml', 'KinodeMail-WinSW-LICENSE.txt', 'KinodeMail-GrantCom.ps1', 'runtime\node.exe', 'runtime\LICENSE', 'app\LICENSE', 'app\bundled-start.js', 'app\bundled-hmail.ps1', 'app\empty-hmail-folder.ps1', 'app\bundled-selftest.js', 'app\node_modules\express\package.json')) {
               if (-not (Test-Path -LiteralPath (Join-Path $installDir $asset))) {
                   throw "The installer did not bundle Kinode Mail asset: $asset"
               }
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path ${env:ProgramFiles} 'hMailServer\Bin\License.rtf'))) {
+              throw 'The installer did not include the hMailServer license.'
           }
           $deadline = (Get-Date).AddSeconds(90)
           do {

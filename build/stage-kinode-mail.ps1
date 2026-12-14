@@ -1,13 +1,15 @@
 # Stages a complete, offline Kinode Mail payload for the Inno Setup installer.
-# The Git submodule supplies application code. The two runtime downloads are
+# The in-repo webmail source supplies application code. The two runtime downloads are
 # fixed to audited releases and checked before anything enters the payload.
 [CmdletBinding()]
 param(
-    [string]$WebmailSource = (Join-Path $PSScriptRoot '..\hmailserver\webmail'),
-    [string]$PayloadDir = (Join-Path $PSScriptRoot '..\hmailserver\installation\KinodeMailPayload')
+    [string]$WebmailSource,
+    [string]$PayloadDir
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not $WebmailSource) { $WebmailSource = Join-Path $PSScriptRoot '..\hmailserver\webmail' }
+if (-not $PayloadDir) { $PayloadDir = Join-Path $PSScriptRoot '..\hmailserver\installation\KinodeMailPayload' }
 $nodeVersion = '22.24.0'
 $nodeArchiveName = "node-v$nodeVersion-win-x64.zip"
 $nodeSha256 = '4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366'
@@ -31,14 +33,16 @@ function Get-VerifiedDownload([string]$Uri, [string]$ExpectedSha256, [string]$Na
 $source = [IO.Path]::GetFullPath($WebmailSource)
 $payload = [IO.Path]::GetFullPath($PayloadDir)
 if (-not (Test-Path -LiteralPath (Join-Path $source 'bundled-start.js'))) {
-    throw "The pinned Kinode Mail submodule is missing bundled-start.js at $source. Initialize submodules first."
+    throw "Kinode Mail source is missing bundled-start.js at $source."
 }
 if (-not (Test-Path -LiteralPath (Join-Path $source 'package-lock.json'))) {
-    throw "The Kinode Mail submodule is incomplete at $source."
+    throw "Kinode Mail source is incomplete at $source."
 }
 if (Test-Path -LiteralPath $payload) {
     throw "The staging directory already exists: $payload. Build from a clean checkout or remove that exact generated directory."
 }
+. (Join-Path $PSScriptRoot 'kinode-mail-source-fingerprint.ps1')
+$sourceFingerprint = Get-KinodeMailSourceFingerprint $source
 
 $nodeArchive = Get-VerifiedDownload "https://nodejs.org/dist/v$nodeVersion/$nodeArchiveName" $nodeSha256 $nodeArchiveName
 $winswBinary = Get-VerifiedDownload "https://github.com/winsw/winsw/releases/download/v$winswVersion/WinSW.NET461.exe" $winswSha256 "WinSW.NET461-$winswVersion.exe"
@@ -68,6 +72,8 @@ foreach ($name in @('package.json', 'package-lock.json', 'LICENSE', 'README.md')
 Copy-Item -LiteralPath (Join-Path $source 'public') -Destination $appDir -Recurse
 Copy-Item -LiteralPath (Join-Path $source 'docs') -Destination $appDir -Recurse
 Copy-Item -LiteralPath (Join-Path $source 'installers') -Destination $appDir -Recurse
+. (Join-Path $PSScriptRoot 'check-kinode-mail-imports.ps1')
+Assert-KinodeMailLocalImports $appDir
 
 $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
 if (-not $npm) { throw 'npm.cmd is required on the build runner to install locked production dependencies.' }
@@ -83,7 +89,9 @@ Copy-Item -LiteralPath $winswBinary -Destination (Join-Path $payload 'KinodeMail
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\hmailserver\installation\KinodeMail.xml') -Destination $payload
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\hmailserver\installation\KinodeMail-WinSW-LICENSE.txt') -Destination $payload
 
-foreach ($required in @('KinodeMail.exe', 'KinodeMail.xml', 'runtime\node.exe', 'runtime\LICENSE', 'app\bundled-start.js', 'app\bundled-hmail.ps1', 'app\empty-hmail-folder.ps1', 'app\server.js', 'app\node_modules\express\package.json')) {
+foreach ($required in @('KinodeMail.exe', 'KinodeMail.xml', 'KinodeMail-WinSW-LICENSE.txt', 'runtime\node.exe', 'runtime\LICENSE', 'app\LICENSE', 'app\bundled-start.js', 'app\bundled-hmail.ps1', 'app\empty-hmail-folder.ps1', 'app\server.js', 'app\node_modules\express\package.json')) {
     if (-not (Test-Path -LiteralPath (Join-Path $payload $required))) { throw "Incomplete Kinode Mail payload: $required" }
 }
+if ($sourceFingerprint -ne (Get-KinodeMailSourceFingerprint $source)) { throw 'Kinode Mail source changed while staging. Discard the generated payload and retry.' }
+Set-Content -LiteralPath (Join-Path $payload 'source-fingerprint.iss') -Value "#define KINODE_MAIL_STAGED_FINGERPRINT `"$sourceFingerprint`"" -Encoding Ascii
 Write-Output "Staged Kinode Mail at $payload"

@@ -21,7 +21,7 @@ Source: ".\Extras\dh2048.pem"; DestDir: "{app}\Bin";  Flags: ignoreversion; Comp
 
 ; Prepared by build/stage-kinode-mail.ps1. End-user setup never downloads npm
 ; packages, Node.js, or the service wrapper.
-Source: "KinodeMailPayload\*"; DestDir: "{app}\KinodeMail"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: server;
+Source: "KinodeMailPayload\*"; DestDir: "{app}\KinodeMail"; Excludes: "source-fingerprint.iss"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: server;
 Source: "KinodeMail-WaitSetup.ps1"; DestDir: "{app}\KinodeMail"; Flags: ignoreversion; Components: server;
 Source: "KinodeMail-Open.ps1"; DestDir: "{app}\KinodeMail"; Flags: ignoreversion; Components: server;
 Source: "KinodeMail-SecureData.ps1"; DestDir: "{app}\KinodeMail"; Flags: ignoreversion; Components: server;

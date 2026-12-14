@@ -18,12 +18,31 @@ namespace hMailServer.Administrator
          labelVersion.Text = "hMailServer " + application.Version;
 
          Strings.Localize(this);
+         Text = "About Kinode Mail Server";
       }
 
       private void linkVisitors_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
       {
-         string url = "http://www.hmailserver.com/documentation/?page=information_author";
+         OpenUrl("http://www.hmailserver.com/documentation/?page=information_author");
+      }
 
+      private void linkHmailSource_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
+      {
+         OpenUrl("https://github.com/hmailserver/hmailserver");
+      }
+
+      private void linkKinodeSource_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
+      {
+         OpenUrl("https://github.com/KinodeLLC/kinode-mail");
+      }
+
+      private void linkCombinedSource_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
+      {
+         OpenUrl("https://github.com/KinodeLLC/kinode-mail-server");
+      }
+
+      private void OpenUrl(string url)
+      {
          try
          {
             System.Diagnostics.Process.Start(url);

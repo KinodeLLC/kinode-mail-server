@@ -1,4 +1,14 @@
 #define HMAILSERVERLIBS = GetEnv("hMailServerLibs")
+#ifnexist "KinodeMailPayload\source-fingerprint.iss"
+  #error "Stage Kinode Mail before compiling the installer."
+#endif
+#include "KinodeMailPayload\source-fingerprint.iss"
+#if GetEnv("KINODE_MAIL_SOURCE_FINGERPRINT") == ""
+  #error "Set KINODE_MAIL_SOURCE_FINGERPRINT from the in-repo Kinode Mail source before compiling."
+#endif
+#if KINODE_MAIL_STAGED_FINGERPRINT != GetEnv("KINODE_MAIL_SOURCE_FINGERPRINT")
+  #error "The Kinode Mail payload is stale for the in-repo source."
+#endif
 #define OPENSSL_LIBS_PATH HMAILSERVERLIBS + "\openssl-3.5.10\out64\bin"
 #define POSTGRESQL_LIBPQ_PATH HMAILSERVERLIBS + "\postgresql-15.20\Release\libpq"
 #define MARIADB_LIBS_PATH HMAILSERVERLIBS + "\libmariadb-3.4.11\build64\libmariadb\RelWithDebInfo"
