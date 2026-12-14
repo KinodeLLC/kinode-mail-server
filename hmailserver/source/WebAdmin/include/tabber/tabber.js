@@ -223,11 +223,7 @@ tabberObj.prototype.init = function(e)
       for (i2=0; i2<this.titleElements.length; i2++) {
 	headingElement = t.div.getElementsByTagName(this.titleElements[i2])[0];
 	if (headingElement) {
-	  t.headingText = headingElement.innerHTML;
-	  if (this.titleElementsStripHTML) {
-	    t.headingText.replace(/<br>/gi," ");
-	    t.headingText = t.headingText.replace(/<[^>]+>/g,"");
-	  }
+	  t.headingText = this.titleElementsStripHTML ? headingElement.textContent : headingElement.innerHTML;
 	  break;
 	}
       }
