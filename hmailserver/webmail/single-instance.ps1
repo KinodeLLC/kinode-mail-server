@@ -1,8 +1,6 @@
 param(
   [string]$Directory,
-  [switch]$CheckDirectory,
-  [ValidatePattern('^[a-f0-9]{64}$')]
-  [string]$Key
+  [switch]$CheckDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -69,7 +67,8 @@ if ($CheckDirectory) {
     exit 1
   }
 }
-if (-not $Key) { throw 'Missing data directory lock key.' }
+$Key = [Console]::In.ReadLine()
+if ($null -eq $Key -or $Key -cnotmatch '^[a-f0-9]{64}$') { throw 'Invalid data directory lock key.' }
 
 $created = $false
 $mutex = [System.Threading.Mutex]::new($true, "Global\KinodeMail-$Key", [ref]$created)

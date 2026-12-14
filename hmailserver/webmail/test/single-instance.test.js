@@ -56,19 +56,24 @@ test('a pre-created legacy Global mutex cannot deny the private Windows lock', {
   const physicalPath = (await realpath(directory)).replace(/[\\/]+$/, '').toLowerCase();
   const oldKey = createHash('sha256').update(physicalPath).digest('hex');
   const powershell = path.join(process.env.SystemRoot || process.env.WINDIR, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const holderChild = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'single-instance.ps1'), '-Key', oldKey],
+  const holderChild = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'single-instance.ps1')],
     { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   let holderOutput = '';
   holderChild.stdout.on('data', chunk => { holderOutput += chunk; });
   holderChild.stderr.on('data', chunk => { holderOutput += chunk; });
   const holder = { child: holderChild, output: () => holderOutput, exited: new Promise(resolve => holderChild.once('exit', resolve)) };
-  let first, recovered;
+  holderChild.stdin.write(`${oldKey}\n`);
+  let first, recovered, lockArguments;
   try {
     await ready(holder, 'READY');
-    first = await acquireSingleInstance(directory);
+    first = await acquireSingleInstance(directory, { launch(file, args, options) {
+      lockArguments = args;
+      return spawn(file, args, options);
+    } });
     const key = await readFile(path.join(directory, '.single-instance-key'), 'utf8');
     assert.match(key, /^[a-f0-9]{64}$/);
     assert.notEqual(key, oldKey);
+    assert.ok(!lockArguments.includes('-Key') && !lockArguments.some(arg => arg.includes(key)), 'mutex key must stay off the child command line');
     await assert.rejects(acquireSingleInstance(directory), /already running for this data directory/);
     await first.release();
     first = undefined;

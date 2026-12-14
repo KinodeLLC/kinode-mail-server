@@ -39,7 +39,7 @@ export async function acquireSingleInstance(directory, { platform = process.plat
   if (check.error || check.status !== 0) throw new Error('Kinode Mail data directory is not private: ' +
     (check.stderr?.trim() || check.error?.message || 'ACL check failed.'));
   const key = await lockKey(physicalPath);
-  const child = launch(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Key', key],
+  const child = launch(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script],
     { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   let ready = false, stopping = false, closed = false, lost = false;
   let output = '', errors = '';
@@ -90,6 +90,8 @@ export async function acquireSingleInstance(directory, { platform = process.plat
       else fail(new Error(errors.trim() || `Kinode Mail data directory lock failed (exit ${code}).`));
     });
     child.stdin.on('error', error => ready ? reportLost(error) : fail(error));
+    try { child.stdin.write(`${key}\n`); }
+    catch (error) { fail(error); }
   });
 }
 
