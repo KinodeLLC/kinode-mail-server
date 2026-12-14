@@ -1,5 +1,6 @@
 import postcss from 'postcss';
 import sanitizeHtml from 'sanitize-html';
+import { Parser } from 'htmlparser2';
 
 const styleProperties = new Set([
   'background-image', 'background-position', 'background-repeat', 'background-size',
@@ -19,6 +20,11 @@ const styleProperties = new Set([
 
 const darkPane = [34, 39, 46]; // #22272e
 export const MAX_INLINED_HTML_BYTES = 16 * 1024 * 1024;
+const MAX_HTML_ELEMENTS = 12000;
+const MAX_HTML_DEPTH = 32;
+const MAX_CSS_RULES = 512;
+const MAX_CSS_SELECTORS = 512;
+const COMPLEX_MESSAGE = '<p>This message is too complex to display in webmail. Use an IMAP client to read it.</p>';
 const namedColors = {
   black: '#000000', gray: '#808080', grey: '#808080', dimgray: '#696969', dimgrey: '#696969',
   darkgray: '#a9a9a9', darkgrey: '#a9a9a9', navy: '#000080', darkblue: '#00008b',
@@ -85,15 +91,48 @@ function cleanInlineStyle(value, dark) {
   } catch { return ''; }
 }
 
-function cleanStylesheet(value, dark) {
+function cleanStylesheet(value, dark, cssBudget) {
   try {
     const root = postcss.parse(value);
+    let rules = 0, selectors = 0, atRules = 0;
+    root.walkRules(rule => {
+      if (++rules > MAX_CSS_RULES || rule.selector.length > 512) throw new Error('CSS is too complex');
+      const parts = rule.selectors;
+      selectors += parts.length;
+      if (selectors > MAX_CSS_SELECTORS || cssBudget.selectors + selectors > MAX_CSS_SELECTORS ||
+          parts.some(part => part.length > 256 || (part.match(/[\s>+~]/g) || []).length > 8 ||
+            (part.match(/\[/g) || []).length > 4 || /:has\s*\(/i.test(part))) throw new Error('CSS is too complex');
+    });
+    root.walkAtRules(rule => {
+      if (++atRules > 32 || rule.params.length > 256) throw new Error('CSS is too complex');
+    });
+    if (cssBudget.rules + rules > MAX_CSS_RULES) throw new Error('CSS is too complex');
+    cssBudget.rules += rules;
+    cssBudget.selectors += selectors;
     root.walkAtRules(rule => { if (!['media', 'supports'].includes(rule.name.toLowerCase())) rule.remove(); });
     root.walkDecls(declaration => { if (!cleanDeclaration(declaration, dark)) declaration.remove(); });
     root.walkComments(comment => comment.remove());
     // A literal < inside a style element can terminate the element during HTML parsing.
     return root.toString().replace(/</g, '\\3c ');
   } catch { return ''; }
+}
+
+function hasComplexHtml(html) {
+  let elements = 0, depth = 0;
+  const limit = new Error('HTML is too complex');
+  const parser = new Parser({
+    onopentag() {
+      if (++elements > MAX_HTML_ELEMENTS || ++depth > MAX_HTML_DEPTH) throw limit;
+    },
+    onclosetag() { depth = Math.max(0, depth - 1); }
+  }, { decodeEntities: false });
+  try {
+    parser.end(html);
+    return false;
+  } catch (error) {
+    if (error === limit) return true;
+    throw error;
+  }
 }
 
 function inlineCidImages(html, attachments) {
@@ -134,14 +173,17 @@ function imageSource(value) {
 }
 
 export function renderMessageHtml(message, { dark = true } = {}) {
-  const html = inlineCidImages(String(message.html || ''), message.attachments);
+  const sourceHtml = String(message.html || '');
+  if (hasComplexHtml(sourceHtml)) return { styles: '', body: COMPLEX_MESSAGE };
+  const html = inlineCidImages(sourceHtml, message.attachments);
   const styles = [];
   let remainingCssBytes = 512 * 1024;
+  const cssBudget = { rules: 0, selectors: 0 };
   function cleanBudgetedStyle(value, stylesheet = false) {
     const bytes = Buffer.byteLength(value, 'utf8');
     if (bytes > (stylesheet ? 128 * 1024 : 8 * 1024) || bytes > remainingCssBytes) return '';
     remainingCssBytes -= bytes;
-    return stylesheet ? cleanStylesheet(value, dark) : cleanInlineStyle(value, dark);
+    return stylesheet ? cleanStylesheet(value, dark, cssBudget) : cleanInlineStyle(value, dark);
   }
   const withoutStyles = html.replace(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi, (_match, css) => {
     const safe = cleanBudgetedStyle(css, true);
@@ -168,5 +210,9 @@ export function renderMessageHtml(message, { dark = true } = {}) {
       img: (tag, attributes) => ({ tagName: tag, attribs: { ...attributes, ...(attributes.style ? { style: cleanBudgetedStyle(attributes.style) } : {}), src: imageSource(attributes.src) } })
     }
   });
-  return { styles: styles.join(''), body };
+  const safeStyles = styles.join('');
+  if (Buffer.byteLength(safeStyles, 'utf8') + Buffer.byteLength(body, 'utf8') > MAX_INLINED_HTML_BYTES) {
+    return { styles: '', body: COMPLEX_MESSAGE };
+  }
+  return { styles: safeStyles, body };
 }

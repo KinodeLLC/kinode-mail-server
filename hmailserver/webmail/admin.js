@@ -45,7 +45,8 @@ export function installAdmin(app, api) {
     req.session.admin = true;
     if (bundled) req.session.adminPassword = String(req.body.password);
     rotateSession(req, res);
-    markTrustedBrowser(req, res, 'admin', bundled ? 'administrator' : req.body.username);
+    try { await markTrustedBrowser(req, res, 'admin', bundled ? 'administrator' : req.body.username); }
+    catch (error) { console.error('Could not save trusted browser:', error); }
     res.redirect('/admin');
   }, undefined, true));
   app.post('/admin/logout', checkCsrf, (req, res) => { delete req.session.admin; delete req.session.adminPassword; reclassifySession(req.sessionId); res.redirect('/mail/login'); });

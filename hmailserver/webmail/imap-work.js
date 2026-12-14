@@ -6,21 +6,28 @@ export class ImapBusyError extends Error {
   }
 }
 
-export function createImapAdmission({ maxActive = 16, maxPerMailbox = 4 } = {}) {
+export function createImapAdmission({ maxActive = 16, maxPerMailbox = 4,
+  maxTrustedActive = 4, maxTrustedPerMailbox = 1 } = {}) {
   let active = 0;
   const perMailbox = new Map();
-  async function run(address, task) {
+  let trustedActive = 0;
+  const trustedPerMailbox = new Map();
+  async function run(address, task, { trusted = false } = {}) {
     const mailbox = String(address || '').toLowerCase();
-    const count = perMailbox.get(mailbox) || 0;
-    if (active >= maxActive || count >= maxPerMailbox) throw new ImapBusyError();
-    active++;
-    perMailbox.set(mailbox, count + 1);
+    const counts = trusted ? trustedPerMailbox : perMailbox;
+    const count = counts.get(mailbox) || 0;
+    if (trusted ? trustedActive >= maxTrustedActive || count >= maxTrustedPerMailbox :
+      active >= maxActive || count >= maxPerMailbox) throw new ImapBusyError();
+    if (trusted) trustedActive++;
+    else active++;
+    counts.set(mailbox, count + 1);
     try { return await task(); }
     finally {
-      active--;
-      const remaining = (perMailbox.get(mailbox) || 1) - 1;
-      if (remaining) perMailbox.set(mailbox, remaining);
-      else perMailbox.delete(mailbox);
+      if (trusted) trustedActive--;
+      else active--;
+      const remaining = (counts.get(mailbox) || 1) - 1;
+      if (remaining) counts.set(mailbox, remaining);
+      else counts.delete(mailbox);
     }
   }
   return { run };

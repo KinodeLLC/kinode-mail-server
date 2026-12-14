@@ -42,6 +42,22 @@ test('per-mailbox admission stays accurate when jobs finish out of order', async
   assert.equal(await c, 3);
 });
 
+test('a known-browser login has one reserved IMAP slot per mailbox', async () => {
+  const admission = createImapAdmission({ maxActive: 1, maxPerMailbox: 1,
+    maxTrustedActive: 1, maxTrustedPerMailbox: 1 });
+  const ordinary = held(), known = held();
+  const blocked = admission.run('a@example.test', () => ordinary.promise);
+  await assert.rejects(admission.run('a@example.test', async () => 0), ImapBusyError);
+  const recovery = admission.run('a@example.test', () => known.promise, { trusted: true });
+  await assert.rejects(admission.run('a@example.test', async () => 0, { trusted: true }), ImapBusyError);
+  await assert.rejects(admission.run('b@example.test', async () => 0, { trusted: true }), ImapBusyError);
+  ordinary.release('ordinary');
+  known.release('known');
+  assert.equal(await blocked, 'ordinary');
+  assert.equal(await recovery, 'known');
+  assert.equal(await admission.run('a@example.test', async () => 'reopened', { trusted: true }), 'reopened');
+});
+
 test('unread polling coalesces per session, caches briefly, and caps active jobs', async () => {
   let now = 100;
   const poller = createUnreadPoller({ maxActive: 1, ttlMs: 15000, now: () => now });
