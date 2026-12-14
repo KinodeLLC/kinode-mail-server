@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createSmtpAdmission, sendSmtpWithDeadline, SMTP_TIMEOUTS, SmtpBusyError } from '../smtp-work.js';
+import { createSmtpAdmission, sendSmtpWithDeadline, SMTP_TIMEOUTS, SmtpBusyError, SmtpTimeoutError } from '../smtp-work.js';
 
 function held() {
   let release;
@@ -61,7 +61,7 @@ test('SMTP send has explicit phase limits and a total abort deadline', async () 
       });
     }
   };
-  await assert.rejects(sendSmtpWithDeadline(transport, { envelope: { from: 'a@example.test' } }, 5), /SMTP send timed out/);
+  await assert.rejects(sendSmtpWithDeadline(transport, { envelope: { from: 'a@example.test' } }, 5), SmtpTimeoutError);
   assert.equal(closed, 1);
   const successful = { close() { closed++; }, async sendMail(message) { assert.ok(message.signal); return { accepted: 1 }; } };
   assert.deepEqual(await sendSmtpWithDeadline(successful, {}, 100), { accepted: 1 });

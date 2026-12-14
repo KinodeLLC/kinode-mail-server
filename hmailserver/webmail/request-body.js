@@ -40,9 +40,9 @@ export function createRequestBodyAdmission({ maxActive = 16, maxPerSession = 2, 
     if (length !== undefined && (!/^\d+$/.test(length) || Number(length) > maxBytes)) return rejectEarly(413);
     const key = req.sessionId || req.ip || 'unknown';
     const ip = req.ip || req.socket?.remoteAddress || 'unknown';
-    if (active >= maxActive || (sessions.get(key) || 0) >= maxPerSession || (ips.get(ip) || 0) >= maxPerIp ||
+    if ((!compose && active >= maxActive) || (sessions.get(key) || 0) >= maxPerSession || (ips.get(ip) || 0) >= maxPerIp ||
         (compose && (composeActive >= maxComposeActive || (composing.get(key) || 0) >= maxComposePerSession))) return rejectEarly(429);
-    active++;
+    if (!compose) active++;
     sessions.set(key, (sessions.get(key) || 0) + 1);
     ips.set(ip, (ips.get(ip) || 0) + 1);
     if (compose) { composeActive++; composing.set(key, (composing.get(key) || 0) + 1); }
@@ -62,7 +62,7 @@ export function createRequestBodyAdmission({ maxActive = 16, maxPerSession = 2, 
       done = true;
       clearTimeout(timeout);
       req.off('data', count);
-      active--;
+      if (!compose) active--;
       const remaining = (sessions.get(key) || 1) - 1;
       if (remaining) sessions.set(key, remaining); else sessions.delete(key);
       const ipRemaining = (ips.get(ip) || 1) - 1;

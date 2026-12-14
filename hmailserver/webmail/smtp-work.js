@@ -6,6 +6,14 @@ export class SmtpBusyError extends Error {
   }
 }
 
+export class SmtpTimeoutError extends Error {
+  constructor() {
+    super('Mail delivery timed out. Its status is unknown; check before sending again.');
+    this.name = 'SmtpTimeoutError';
+    this.status = 503;
+  }
+}
+
 export function createSmtpAdmission({ maxActive = 4, maxPerMailbox = 1 } = {}) {
   let active = 0;
   const perMailbox = new Map();
@@ -34,7 +42,11 @@ export const SMTP_TOTAL_TIMEOUT_MS = 90000;
 
 export async function sendSmtpWithDeadline(transport, message, timeoutMs = SMTP_TOTAL_TIMEOUT_MS) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error('SMTP send timed out')), timeoutMs);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try { return await transport.sendMail({ ...message, signal: controller.signal }); }
+  catch (error) {
+    if (controller.signal.aborted) throw new SmtpTimeoutError();
+    throw error;
+  }
   finally { clearTimeout(timer); transport.close(); }
 }

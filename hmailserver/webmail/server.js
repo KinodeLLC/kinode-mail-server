@@ -813,7 +813,7 @@ async function composeMessage(req, mail, requireComplete) {
   return { raw, recipients, draftUid, messageId };
 }
 app.post('/mail/send', requireMail, upload, checkCsrf, requireComposeMailbox(), async (req, res) => {
-  const { smtpAdmission, SmtpBusyError, SMTP_TIMEOUTS, sendSmtpWithDeadline } = await import('./smtp-work.js');
+  const { smtpAdmission, SmtpBusyError, SmtpTimeoutError, SMTP_TIMEOUTS, sendSmtpWithDeadline } = await import('./smtp-work.js');
   const mail = req.composeMail;
   let sent;
   try {
@@ -825,7 +825,8 @@ app.post('/mail/send', requireMail, upload, checkCsrf, requireComposeMailbox(), 
       return { raw, draftUid };
     });
   } catch (error) {
-    if (error instanceof SmtpBusyError) return sendPage(req, res, 'Mail server busy', `<p>${esc(error.message)}</p>`, '', 503);
+    if (error instanceof SmtpBusyError || error instanceof SmtpTimeoutError)
+      return sendPage(req, res, 'Mail server busy', `<p>${esc(error.message)}</p>`, '', 503);
     throw error;
   }
   let saved = true;

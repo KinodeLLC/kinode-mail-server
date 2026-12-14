@@ -19,6 +19,7 @@ export class ImapFlow extends EventEmitter {
   async append() { return { uid: 1, uidValidity: 1 }; }
 }`;
 const fakeSmtp = `export class SmtpBusyError extends Error {}
+export class SmtpTimeoutError extends Error {}
 export const SMTP_TIMEOUTS = {};
 export const smtpAdmission = { run: async (address, task) => task() };
 export async function sendSmtpWithDeadline() {}`;
