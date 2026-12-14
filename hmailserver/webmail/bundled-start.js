@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { dataDir, defaults, initializeBundled, settings, updateConfig } from './config.js';
 import { hmail } from './bundled-hmail.js';
 import { createSetupFailureLimiter, createSetupProbe, isDirectLoopback, isSetupHost } from './bundled-security.js';
+import { ensureSingleInstance } from './single-instance.js';
 
 if (process.env.KINODE_MAIL_BUNDLED_HMAIL !== '1') throw new Error('Start bundled hMailServer mode with KINODE_MAIL_BUNDLED_HMAIL=1.');
 
@@ -20,6 +21,7 @@ if (!/^\d{1,5}$/.test(portText) || Number(portText) < 1 || Number(portText) > 65
 const setupPort = Number(portText);
 const launchFile = process.env.KINODE_MAIL_LAUNCH_FILE;
 if (launchFile && !path.isAbsolute(launchFile)) throw new Error('KINODE_MAIL_LAUNCH_FILE must be an absolute path.');
+const instanceGuard = await ensureSingleInstance(dataDir);
 const csrf = randomBytes(32).toString('base64url');
 const failures = createSetupFailureLimiter();
 const probeHmail = createSetupProbe(async () => {
@@ -50,7 +52,7 @@ function render(message = '', status = 200, value = {}) {
   </style></head><body><main><header><img src="/site-logo" alt=""><div><h1>Set up Kinode Mail</h1><p>One setup for webmail and hMailServer.</p></div></header>${message ? `<p class="alert" role="alert">${esc(message)}</p>` : ''}<form action="/setup" method="post"><input type="hidden" name="csrf" value="${csrf}"><section class="card"><h2>Administrator</h2><p>Use the native hMailServer Administrator password created by the installer. This is the only web administration identity. Kinode Mail keeps it in memory for an active admin session and never writes it to disk.</p><label>hMailServer Administrator password<input name="adminPassword" type="password" autocomplete="current-password" required></label></section><section class="card"><h2>First domain and mailbox</h2><div class="grid"><label>Domain (optional if already configured)<input name="domain" value="${pick('domain', '')}" placeholder="example.com"></label><label>Mailbox address (optional)<input name="address" type="email" value="${pick('address', '')}" placeholder="you@example.com"></label><label>Mailbox password<input name="mailboxPassword" type="password" minlength="12" autocomplete="new-password"></label></div><p class="note">Leave these blank to use existing domains and mailboxes. If you enter a mailbox, provide all three fields. You can add more later in Administration. Kinode Mail does not store the mailbox password.</p></section><section class="card"><h2>Webmail connection</h2><div class="grid"><label>Web port<input name="port" type="number" min="1" max="65535" value="${pick('port', setupPort)}" required></label><label>Public origin<input name="origin" type="url" value="${pick('origin', `http://localhost:${setupPort}`)}" required></label><label>IMAP host<input name="imapHost" value="${pick('imapHost', '127.0.0.1')}" required></label><label>IMAP port<input name="imapPort" type="number" min="1" max="65535" value="${pick('imapPort', '143')}" required></label><label>IMAP security<select name="imapMode">${option('imapMode', 'plain', 'Local loopback (hMailServer default)', 'plain')}${option('imapMode', 'tls', 'TLS', 'plain')}${option('imapMode', 'starttls', 'STARTTLS', 'plain')}</select></label><label>SMTP host<input name="smtpHost" value="${pick('smtpHost', '127.0.0.1')}" required></label><label>SMTP port<input name="smtpPort" type="number" min="1" max="65535" value="${pick('smtpPort', '25')}" required></label><label>SMTP security<select name="smtpMode">${option('smtpMode', 'plain', 'Local loopback (hMailServer default)', 'plain')}${option('smtpMode', 'tls', 'TLS', 'plain')}${option('smtpMode', 'starttls', 'STARTTLS', 'plain')}</select></label></div><p class="note">Unencrypted IMAP and SMTP are allowed only over this PC's loopback interface. Use HTTPS for any public webmail address.</p></section><button type="submit">Finish setup</button></form></main></body></html>` };
 }
 
-if (await exists()) {
+try { if (await exists()) {
   const { readConfig } = await import('./config.js');
   const current = await readConfig();
   if (current.mode !== 'bundled-hmail') throw new Error('This data directory belongs to a standalone Kinode Mail installation.');
@@ -111,7 +113,7 @@ if (await exists()) {
       res.once('finish', () => {
         server.close(async () => {
           try { await import('./server.js'); }
-          catch (error) { console.error('Could not start Kinode Mail:', error); process.exitCode = 1; }
+          catch (error) { console.error('Could not start Kinode Mail:', error); await instanceGuard.release(); process.exit(1); }
         });
       });
       res.type('html').send(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Kinode Mail is ready</title><body style="font:18px system-ui;background:#111418;color:#fff;padding:8vw"><h1>Kinode Mail is ready</h1><p>Your webmail service is starting on port ${input.port}.</p><p><a style="color:#ff8800" href="${localBase}/admin/login">Open administration</a> or <a style="color:#ff8800" href="${localBase}/mail/login">sign in to a mailbox</a>.</p></body></html>`);
@@ -121,4 +123,4 @@ if (await exists()) {
     } finally { busy = false; }
   });
   server = app.listen(setupPort, '127.0.0.1', () => console.log(`Kinode Mail setup listening on http://127.0.0.1:${setupPort}/setup`));
-}
+} } catch (error) { await instanceGuard.release(); throw error; }

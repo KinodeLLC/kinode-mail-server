@@ -51,32 +51,37 @@ export function createAuthLimiter({ windowMs = defaultWindowMs, maxFailures = 8,
       prune();
       if (trusted.size >= maxTrackedTrusted) useTrusted = false;
     }
-    if ((ipState?.attempts || 0) >= maxIpAttempts || (principalState?.failures || 0) >= maxFailures) return { allowed: false, reason: 'limit' };
+    if (!useTrusted && ((ipState?.attempts || 0) >= maxIpAttempts || (principalState?.failures || 0) >= maxFailures)) return { allowed: false, reason: 'limit' };
     if (!useTrusted && subjectState && subjectState.tokens < 1) return { allowed: false, reason: 'busy' };
     if ((totalInFlight >= maxTotalInFlight && !useTrusted) ||
         (useTrusted && trustedTotalInFlight >= maxTrustedTotalInFlight) ||
-        (ipState?.inFlight || 0) >= maxIpInFlight ||
-        (principalState?.inFlight || 0) >= maxPrincipalInFlight ||
+        (!useTrusted && (ipState?.inFlight || 0) >= maxIpInFlight) ||
+        (!useTrusted && (principalState?.inFlight || 0) >= maxPrincipalInFlight) ||
         (useTrusted ? (trustedState?.inFlight || 0) >= maxTrustedInFlight : (subjectState?.inFlight || 0) >= maxSubjectInFlight)) return { allowed: false, reason: 'busy' };
-    if ((!ipState && ips.size >= maxTrackedIps) || (!principalState && principals.size >= maxTrackedPrincipals) ||
-        (!useTrusted && !subjectState && subjects.size >= maxTrackedSubjects)) {
+    if (!useTrusted && ((!ipState && ips.size >= maxTrackedIps) || (!principalState && principals.size >= maxTrackedPrincipals) ||
+        (!subjectState && subjects.size >= maxTrackedSubjects))) {
       prune();
       if ((!ipState && ips.size >= maxTrackedIps) || (!principalState && principals.size >= maxTrackedPrincipals) ||
-          (!useTrusted && !subjectState && subjects.size >= maxTrackedSubjects)) return { allowed: false, reason: 'busy' };
+          (!subjectState && subjects.size >= maxTrackedSubjects)) return { allowed: false, reason: 'busy' };
     }
-    ipState ||= { attempts: 0, inFlight: 0, until: time + windowMs };
-    principalState ||= { failures: 0, inFlight: 0, until: time + windowMs };
-    if (useTrusted) trustedState ||= { failures: 0, inFlight: 0, until: time + windowMs };
-    else subjectState ||= { inFlight: 0, tokens: maxSubjectFailures, refilledAt: time };
-    ips.set(address, ipState);
-    principals.set(key, principalState);
-    if (useTrusted) trusted.set(trustedSubjectKey, trustedState);
-    else subjects.set(subjectKey, subjectState);
-    ipState.attempts++;
-    ipState.inFlight++;
-    principalState.inFlight++;
-    if (useTrusted) { trustedState.inFlight++; trustedTotalInFlight++; }
-    else { subjectState.inFlight++; subjectState.tokens--; }
+    if (useTrusted) {
+      trustedState ||= { failures: 0, inFlight: 0, until: time + windowMs };
+      trusted.set(trustedSubjectKey, trustedState);
+      trustedState.inFlight++;
+      trustedTotalInFlight++;
+    } else {
+      ipState ||= { attempts: 0, inFlight: 0, until: time + windowMs };
+      principalState ||= { failures: 0, inFlight: 0, until: time + windowMs };
+      subjectState ||= { inFlight: 0, tokens: maxSubjectFailures, refilledAt: time };
+      ips.set(address, ipState);
+      principals.set(key, principalState);
+      subjects.set(subjectKey, subjectState);
+      ipState.attempts++;
+      ipState.inFlight++;
+      principalState.inFlight++;
+      subjectState.inFlight++;
+      subjectState.tokens--;
+    }
     totalInFlight++;
     return { allowed: true, ipState, principalState, subjectState, trustedState, trustedSubjectKey, usedTrusted: useTrusted,
       key, subjectKey, released: false, outcome: false };
@@ -85,15 +90,14 @@ export function createAuthLimiter({ windowMs = defaultWindowMs, maxFailures = 8,
   function fail(token) {
     if (!token?.allowed || token.outcome) return;
     token.outcome = true;
-    token.principalState.failures++;
-    token.principalState.until = now() + windowMs;
     if (token.usedTrusted) { token.trustedState.failures++; token.trustedState.until = now() + windowMs; }
+    else { token.principalState.failures++; token.principalState.until = now() + windowMs; }
   }
 
   function succeed(token) {
     if (!token?.allowed || token.outcome) return;
     token.outcome = true;
-    token.principalState.failures = 0;
+    if (!token.usedTrusted) token.principalState.failures = 0;
     if (!token.usedTrusted && token.subjectState) { token.subjectState.tokens = maxSubjectFailures; token.subjectState.refilledAt = now(); }
     if (token.trustedState) token.trustedState.failures = 0;
   }
@@ -101,16 +105,16 @@ export function createAuthLimiter({ windowMs = defaultWindowMs, maxFailures = 8,
   function release(token) {
     if (!token?.allowed || token.released) return;
     token.released = true;
-    token.ipState.inFlight--;
-    token.principalState.inFlight--;
     if (token.usedTrusted) { token.trustedState.inFlight--; trustedTotalInFlight--; }
     else {
+      token.ipState.inFlight--;
+      token.principalState.inFlight--;
       token.subjectState.inFlight--;
       if (!token.outcome) token.subjectState.tokens = Math.min(maxSubjectFailures, token.subjectState.tokens + 1);
     }
     totalInFlight--;
-    if (!token.principalState.inFlight && !token.principalState.failures) principals.delete(token.key);
-    if (token.subjectState && !token.subjectState.inFlight && token.subjectState.tokens >= maxSubjectFailures) subjects.delete(token.subjectKey);
+    if (!token.usedTrusted && !token.principalState.inFlight && !token.principalState.failures) principals.delete(token.key);
+    if (!token.usedTrusted && !token.subjectState.inFlight && token.subjectState.tokens >= maxSubjectFailures) subjects.delete(token.subjectKey);
     if (token.trustedState && !token.trustedState.inFlight && !token.trustedState.failures) trusted.delete(token.trustedSubjectKey);
   }
 
