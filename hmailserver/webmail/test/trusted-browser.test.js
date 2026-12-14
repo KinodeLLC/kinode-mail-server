@@ -145,7 +145,7 @@ test('startup bounds record count, file scan, and record bytes', async t => {
   await assert.rejects(createTrustedBrowserStore({ directory: thirdDirectory, maxBrowsers: 1 }).ready, /Too many trusted browser files/);
 });
 
-test('restarted trusted browser can enter despite exhausted subject budget', async t => {
+test('restarted trusted browser can enter despite exhausted IP budget', async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'known-browser-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const id = 'g'.repeat(43);
@@ -154,15 +154,18 @@ test('restarted trusted browser can enter despite exhausted subject budget', asy
   await first.issue(request(), response(), 'mail', 'a@example.org');
   const restarted = createTrustedBrowserStore({ directory, secure: () => true });
   await restarted.ready;
-  const limiter = createAuthLimiter({ maxSubjectFailures: 1 });
+  const limiter = createAuthLimiter({ maxIpAttempts: 1, maxFailures: 1 });
   const failed = limiter.enter('192.0.2.1', 'mail', 'a@example.org');
   assert.equal(failed.allowed, true);
   limiter.fail(failed);
   limiter.release(failed);
-  assert.equal(limiter.enter('192.0.2.2', 'mail', 'a@example.org').allowed, false);
+  assert.equal(limiter.enter('192.0.2.1', 'mail', 'a@example.org').allowed, false);
+  const newSource = limiter.enter('192.0.2.2', 'mail', 'a@example.org');
+  assert.equal(newSource.allowed, true);
+  limiter.release(newSource);
   const trustedKey = restarted.claim(request(id), 'mail', 'a@example.org');
   assert.equal(trustedKey, id);
-  const trusted = limiter.enter('192.0.2.2', 'mail', 'a@example.org', { trustedKey });
+  const trusted = limiter.enter('192.0.2.1', 'mail', 'a@example.org', { trustedKey });
   assert.equal(trusted.allowed, true);
   limiter.release(trusted);
 });
