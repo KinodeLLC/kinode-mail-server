@@ -8,6 +8,7 @@ import test from 'node:test';
 import express from 'express';
 import MailComposer from 'nodemailer/lib/mail-composer/index.js';
 import { createComposeUpload, pruneStaleComposeUploads, uploadedAttachments } from '../compose-upload.js';
+import { createRequestBodyAdmission } from '../request-body.js';
 
 async function waitForGone(filename) {
   for (let attempt = 0; attempt < 40; attempt++) {
@@ -103,6 +104,47 @@ test('an aborted multipart connection cleans its partial temp file', async () =>
     }
     assert.deepEqual(await readdir(root), []);
   } finally { await site.close(); }
+});
+
+test('compose admission stays held after parsing until handler work completes', async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'kinode-compose-held-'));
+  const csrf = randomBytes(32).toString('base64url');
+  let entered, release;
+  const handlerEntered = new Promise(resolve => { entered = resolve; });
+  const handlerHeld = new Promise(resolve => { release = resolve; });
+  const app = express();
+  app.use((req, res, next) => { req.sessionId = 'mailbox-session'; req.session = { mail: { address: 'a@example.test' }, csrf }; next(); });
+  app.use(createRequestBodyAdmission({ maxComposeActive: 1 }).admit);
+  app.post('/mail/send', createComposeUpload({ dataDir }), async (req, res) => {
+    entered();
+    await handlerHeld;
+    res.sendStatus(204);
+  });
+  const server = createServer(app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const endpoint = `http://127.0.0.1:${server.address().port}/mail/send`;
+  const firstBody = payload();
+  firstBody.set('csrf', csrf);
+  const first = fetch(endpoint, { method: 'POST', headers: { 'X-CSRF-Token': csrf }, body: firstBody });
+  try {
+    let timeout;
+    try {
+      await Promise.race([handlerEntered, new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('Handler did not start')), 5000);
+      })]);
+    } finally { clearTimeout(timeout); }
+    const second = await fetch(endpoint, { method: 'POST',
+      headers: { 'Content-Type': 'multipart/form-data; boundary=empty', 'X-CSRF-Token': csrf }, body: '' });
+    assert.equal(second.status, 429);
+    release();
+    assert.equal((await first).status, 204);
+  } finally {
+    release();
+    await first.catch(() => {});
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await rm(dataDir, { recursive: true, force: true });
+  }
 });
 
 test('startup prune removes only old request directories under the private temp root', async () => {

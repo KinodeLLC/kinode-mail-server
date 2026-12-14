@@ -66,7 +66,7 @@ export function validateComposeFields(body) {
   if (count > 14) throw new ComposeUploadError('Check the message fields.');
 }
 
-export function createComposeUpload({ dataDir, releaseAdmission = () => {}, log = console.error }) {
+export function createComposeUpload({ dataDir, log = console.error }) {
   const root = path.join(dataDir, 'upload-temp');
   const storage = multer.diskStorage({
     destination(req, file, callback) {
@@ -100,7 +100,6 @@ export function createComposeUpload({ dataDir, releaseAdmission = () => {}, log 
     res.once('finish', () => { void cleanup(); });
     res.once('close', () => { void cleanup(); });
     parse(req, res, error => {
-      if (!error || req.complete) releaseAdmission(req);
       if (res.headersSent) return;
       if (error) return next(error);
       try { validateComposeFields(req.body); }

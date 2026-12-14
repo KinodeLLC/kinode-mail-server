@@ -52,7 +52,7 @@ const virtualScanAdmission = createImapAdmission({ maxActive: 4, maxPerMailbox: 
 const unreadPoller = createUnreadPoller();
 const addressRe = /^[a-z0-9][a-z0-9._+-]{0,63}@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
 const bodyAdmission = createRequestBodyAdmission();
-const upload = createComposeUpload({ dataDir, releaseAdmission: bodyAdmission.release });
+const upload = createComposeUpload({ dataDir });
 const mailboxSettingsDir = path.join(dataDir, 'mailbox-settings');
 
 app.set('trust proxy', 'loopback');
