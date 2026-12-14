@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -101,6 +101,29 @@ $acl.AddAccessRule($rule)
     assert.equal(result.status, 0, result.stderr);
     await assert.rejects(acquireSingleInstance(directory), /data directory is not private/);
     await assert.rejects(readFile(path.join(directory, '.single-instance-key')), { code: 'ENOENT' });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a broadly readable existing Windows lock key is rejected', { skip: process.platform !== 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'kinode-readable-lock-'));
+  const keyFile = path.join(directory, '.single-instance-key');
+  const key = randomBytes(32).toString('hex');
+  const powershell = path.join(process.env.SystemRoot || process.env.WINDIR, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const grantRead = String.raw`
+$acl = [IO.File]::GetAccessControl($env:KINODE_TEST_KEY)
+$users = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($users, 'Read', 'Allow'))
+[IO.File]::SetAccessControl($env:KINODE_TEST_KEY, $acl)`;
+  try {
+    await writeFile(keyFile, key);
+    const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', grantRead], {
+      windowsHide: true, encoding: 'utf8', env: { ...process.env, KINODE_TEST_KEY: keyFile }
+    });
+    assert.equal(result.status, 0, result.stderr);
+    await assert.rejects(acquireSingleInstance(directory), /data directory is not private/);
+    assert.equal(await readFile(keyFile, 'utf8'), key);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

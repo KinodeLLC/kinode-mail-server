@@ -45,6 +45,24 @@ if ($CheckDirectory) {
       }
       $first = $false
     }
+    $keyPath = Join-Path $Directory '.single-instance-key'
+    if (Test-Path -LiteralPath $keyPath) {
+      $keyItem = Get-Item -LiteralPath $keyPath -Force
+      if ($keyItem.PSIsContainer -or ($keyItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw 'The data directory lock key is not a regular file.'
+      }
+      $keyAcl = [IO.File]::GetAccessControl($keyPath)
+      if ($ownerTrusted -notcontains $keyAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value) {
+        throw 'The data directory lock key has an untrusted owner.'
+      }
+      foreach ($rule in $keyAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+        if ($trusted -contains $rule.IdentityReference.Value) { continue }
+        if (([int64]$rule.FileSystemRights -band 0xD0007L) -ne 0) {
+          throw 'The data directory lock key grants another identity access.'
+        }
+      }
+    }
     exit 0
   } catch {
     [Console]::Error.WriteLine($_.Exception.Message)
