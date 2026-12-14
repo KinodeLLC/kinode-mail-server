@@ -95,7 +95,7 @@ if (form) {
         method: 'POST',
         credentials: 'same-origin',
         cache: 'no-store',
-        headers: { 'Accept': 'application/json' },
+        headers: { 'Accept': 'application/json', 'X-CSRF-Token': form.elements.namedItem('csrf').value },
         body: payload
       });
       const result = await response.json().catch(() => ({}));
@@ -164,6 +164,25 @@ if (form) {
     checkbox.addEventListener('change', changed);
   }
 
+  async function submitCompose(action) {
+    const csrf = form.elements.namedItem('csrf').value;
+    const payload = action === '/mail/draft/discard' ? new FormData() : draftPayload().payload;
+    if (action === '/mail/draft/discard') {
+      for (const name of ['csrf', 'mailbox', 'draftUid']) payload.set(name, form.elements.namedItem(name).value);
+    }
+    const response = await fetch(action, {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'follow',
+      headers: { 'Accept': 'text/html', 'X-CSRF-Token': csrf }, body: payload
+    });
+    const destination = new URL(response.url, window.location.href);
+    if (destination.origin !== window.location.origin) throw new Error('Unexpected redirect. Your message is still here.');
+    if (response.ok && response.redirected) return window.location.assign(destination.href);
+    const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+    const detail = page.querySelector('main p')?.textContent?.trim();
+    throw new Error(detail?.slice(0, 200) || (response.status === 413 ? 'Message or attachments exceed the size limit.' :
+      response.status === 503 ? 'Mail server busy. Try again shortly.' : 'Could not complete the request. Try again.'));
+  }
+
   form.addEventListener('submit', event => {
     const action = new URL(event.submitter?.formAction || form.action).pathname;
     if (pending) {
@@ -186,6 +205,13 @@ if (form) {
       if (!draftUid.value) {
         event.preventDefault();
         window.location.assign('/mail?folder=INBOX');
+      } else {
+        event.preventDefault();
+        void submitCompose(action).catch(error => {
+          stopping = false;
+          showStatus(error instanceof TypeError ? 'Connection interrupted. Try again.' :
+            error.message || 'Could not discard draft. Try again.', true);
+        });
       }
       return;
     }
@@ -214,6 +240,14 @@ if (form) {
       return;
     }
     editor.removeAttribute('data-error');
+    event.preventDefault();
     stopping = true;
+    void submitCompose(action).catch(error => {
+      stopping = false;
+      const message = error instanceof TypeError ? 'Connection interrupted. Your message is still here. Try again.' :
+        error.message || 'Could not complete the request. Try again.';
+      showStatus(message, true);
+      editor.setAttribute('data-error', message);
+    });
   });
 }

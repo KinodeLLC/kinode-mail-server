@@ -26,6 +26,8 @@ import { MessageLimitError, createMessageWorkLimiter, fetchBoundedMessage, parse
 import { ImapBusyError, createImapAdmission, createUnreadPoller } from './imap-work.js';
 import { budgetEnvelopeRows, ENVELOPE_IMAP_LIMITS, EnvelopeLimitError, fetchBoundedEnvelopeRows } from './envelope-budget.js';
 import { readUnreadCounts, scanVirtualFolder, VirtualFolderLimitError } from './virtual-folder-scan.js';
+import { createRequestBodyAdmission } from './request-body.js';
+import { ComposeUploadError, createComposeUpload, pruneStaleComposeUploads, uploadedAttachments } from './compose-upload.js';
 import { networkInterfaces } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -42,20 +44,20 @@ const { sessions } = sessionStore;
 const authLimiter = createAuthLimiter();
 const trustedBrowsers = createTrustedBrowserStore({ secure: () => config.origin.startsWith('https:'), directory: path.join(dataDir, 'trusted-browsers') });
 await trustedBrowsers.ready;
+await pruneStaleComposeUploads(dataDir).catch(error => console.error('Could not remove stale upload temp files:', error));
 const passkeyChallengeLimiter = createAuthLimiter({ maxIpAttempts: 600 });
 const messageWork = createMessageWorkLimiter();
 const imapAdmission = createImapAdmission();
 const virtualScanAdmission = createImapAdmission({ maxActive: 4, maxPerMailbox: 1 });
 const unreadPoller = createUnreadPoller();
 const addressRe = /^[a-z0-9][a-z0-9._+-]{0,63}@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024, files: 3, fields: 20, fieldSize: 2 * 1024 * 1024, parts: 24 } }).array('attachments', 3);
+const bodyAdmission = createRequestBodyAdmission();
+const upload = createComposeUpload({ dataDir, releaseAdmission: bodyAdmission.release });
 const mailboxSettingsDir = path.join(dataDir, 'mailbox-settings');
 
 app.set('trust proxy', 'loopback');
 app.disable('x-powered-by');
 app.use(helmet({ contentSecurityPolicy: { directives: { defaultSrc: ["'self'"], styleSrc: ["'self'", "'unsafe-inline'"], scriptSrc: ["'self'"], imgSrc: ["'self'", 'data:'], frameSrc: ["'self'"], objectSrc: ["'none'"], frameAncestors: ["'none'"] } } }));
-app.use(express.urlencoded({ extended: false, limit: '32kb' }));
-app.use(express.json({ limit: '4mb' }));
 app.use('/app.css', express.static(path.join(here, 'public', 'app.css'), { maxAge: 0 }));
 app.use('/composer.css', express.static(path.join(here, 'public', 'composer.css'), { maxAge: 0 }));
 app.use('/composer.js', express.static(path.join(here, 'public', 'composer.js'), { maxAge: 0 }));
@@ -199,6 +201,10 @@ app.use((req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
   next();
 });
+app.use(bodyAdmission.admit);
+app.use(express.urlencoded({ extended: false, limit: '32kb' }));
+app.use(express.json({ limit: '512kb' }));
+app.use((req, res, next) => { if (!req.bodyAdmission?.multipart) bodyAdmission.release(req); next(); });
 installAdmin(app, { config, esc, csrfInput, checkCsrf, authLimit, countFail, clearFail, requireAdmin, sendPage, revokeMailboxSessions, rotateSession: sessionStore.rotate, reclassifySession: sessionStore.reclassify, markTrustedBrowser: trustedBrowsers.issue });
 app.get('/admin/preview/login/:design', requireAdmin, (req, res) => {
   if (!loginDesigns.some(design => design.id === req.params.design)) return res.sendStatus(404);
@@ -789,16 +795,16 @@ async function composeMessage(req, mail, requireComplete) {
   const subject = String(req.body.subject || ''), text = String(req.body.bodyText || ''), html = cleanComposeHtml(req.body.bodyHtml || '');
   const draftUid = req.body.draftUid ? Number(req.body.draftUid) : null;
   if ((draftUid && (!Number.isSafeInteger(draftUid) || draftUid < 1)) || addressFields.some(value => value.length > 2000) || recipients.length > 20 || (requireComplete && (!recipients.every(validAddress) || !recipients.length || !text.trim())) || subject.length > 300 || text.length > 1000000 || html.length > 1500000) throw new Error('Check recipient addresses and message length');
-  let attachments = (req.files || []).map(file => ({ filename: path.basename(file.originalname).slice(0, 180), content: file.buffer, contentType: file.mimetype }));
+  let attachments = uploadedAttachments(req);
   if (draftUid || req.body.forwardUid) {
     const sourceUid = draftUid || Number(req.body.forwardUid);
     const sourceFolder = draftUid ? 'Drafts' : String(req.body.forwardFolder || 'INBOX');
     if (!Number.isSafeInteger(sourceUid) || sourceUid < 1) throw new Error('Invalid source message');
     const draft = await getParsed(mail, sourceFolder, sourceUid);
     const keep = new Set([req.body.keepAttachment].flat().map(Number));
-    attachments = [...draft.attachments.filter((a, i) => keep.has(i)).map(a => ({ filename: a.filename, content: a.content, contentType: a.contentType })), ...attachments];
+    attachments = [...draft.attachments.filter((a, i) => keep.has(i)).map(a => ({ filename: a.filename, content: a.content, contentType: a.contentType, size: a.content.length })), ...attachments];
   }
-  if (attachments.length > 3 || attachments.reduce((total, a) => total + a.content.length, 0) > 12 * 1024 * 1024) throw new Error('Attachments exceed the 3-file, 12 MB total limit');
+  if (attachments.length > 3 || attachments.reduce((total, a) => total + a.size, 0) > 12 * 1024 * 1024) throw new Error('Attachments exceed the 3-file, 12 MB total limit');
   const draftHeaders = requireComplete ? undefined : Object.fromEntries(['to', 'cc', 'bcc'].map((field, index) => [`X-Kinode-Draft-${field}`, Buffer.from(addressFields[index], 'utf8').toString('base64')]));
   const messageId = `<${randomBytes(16).toString('hex')}@${mail.address.split('@')[1]}>`;
   const compiled = new MailComposer({ from: mail.address, to: to.filter(validAddress).join(', '), cc: cc.filter(validAddress).join(', '), bcc: bcc.filter(validAddress).join(', '), subject, text, html: html || undefined, attachments, headers: draftHeaders, messageId, disableFileAccess: true, disableUrlAccess: true }).compile();
@@ -839,7 +845,8 @@ app.post('/mail/draft', requireMail, upload, checkCsrf, requireComposeMailbox(),
 });
 function uploadAutosave(req, res, next) {
   upload(req, res, error => {
-    if (error) return res.status(400).json({ error: 'Message or attachments exceed the size limit.' });
+    if (error) return res.status(error instanceof multer.MulterError ? 413 : error.status || 400)
+      .json({ error: error instanceof ComposeUploadError ? error.message : 'Message or attachments exceed the size limit.' });
     next();
   });
 }
@@ -980,7 +987,8 @@ app.use((error, req, res, next) => {
   if (error instanceof EnvelopeLimitError) return sendPage(req, res, 'Message list unavailable', `<p>${esc(error.message)}</p><p><a href="/mail">Back to mail</a></p>`, '', error.status);
   if (error instanceof VirtualFolderLimitError) return sendPage(req, res, 'Mail view unavailable', `<p>${esc(error.message)}</p><p><a href="/mail">Back to mail</a></p>`, '', error.status);
   if (error instanceof ImapBusyError) return sendPage(req, res, 'Mail server busy', `<p>${esc(error.message)}</p><p><a href="/mail">Back to mail</a></p>`, '', 503);
-  if (error instanceof multer.MulterError) return sendPage(req, res, 'Attachment limit', '<p>Attach up to three files, each no larger than 4 MB, and try again.</p><p><a href="/mail/compose">Back to compose</a></p>', '', 400);
+  if (error instanceof ComposeUploadError || error instanceof multer.MulterError) return sendPage(req, res, 'Attachment limit',
+    `<p>${esc(error instanceof ComposeUploadError ? error.message : 'Attach up to three files, each no larger than 4 MB, and try again.')}</p><p><a href="/mail/compose">Back to compose</a></p>`, '', error.status || 413);
   sendPage(req, res, 'Mail error', '<p>Could not complete the request. Please try again.</p><p><a href="/">Home</a></p>', '', 500);
 });
 setInterval(() => { sessionStore.prune(); authLimiter.prune(); passkeyChallengeLimiter.prune(); trustedBrowsers.prune().catch(error => console.error('Could not prune trusted browsers:', error)); messageWork.prune(); }, 60000).unref();
