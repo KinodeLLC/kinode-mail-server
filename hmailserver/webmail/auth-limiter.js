@@ -18,6 +18,12 @@ export function createAuthLimiter({ windowMs = defaultWindowMs, maxFailures = 8,
     for (const [key, state] of trusted) if (!state.inFlight && (state.until <= time || !state.failures)) trusted.delete(key);
   }
 
+  function oldestIdleKey(map, maximum) {
+    if (map.size < maximum) return null;
+    for (const [key, state] of map) if (!state.inFlight) return key;
+    return undefined;
+  }
+
   function enter(ip, realm, principal, { trustedKey } = {}) {
     const address = String(ip || 'unknown').slice(0, 128);
     const subjectKey = JSON.stringify([realm, String(principal || '').trim().toLowerCase().slice(0, 254)]);
@@ -43,9 +49,12 @@ export function createAuthLimiter({ windowMs = defaultWindowMs, maxFailures = 8,
         (useTrusted && trustedTotalInFlight >= maxTrustedTotalInFlight) ||
         (!useTrusted && (ipState?.inFlight || 0) >= maxIpInFlight) ||
         (useTrusted ? (trustedState?.inFlight || 0) >= maxTrustedInFlight : (principalState?.inFlight || 0) >= maxPrincipalInFlight)) return { allowed: false, reason: 'busy' };
-    if (!useTrusted && ((!ipState && ips.size >= maxTrackedIps) || (!principalState && principals.size >= maxTrackedPrincipals))) {
-      prune();
-      if ((!ipState && ips.size >= maxTrackedIps) || (!principalState && principals.size >= maxTrackedPrincipals)) return { allowed: false, reason: 'busy' };
+    if (!useTrusted) {
+      const oldIp = ipState ? null : oldestIdleKey(ips, maxTrackedIps);
+      const oldPrincipal = principalState ? null : oldestIdleKey(principals, maxTrackedPrincipals);
+      if (oldIp === undefined || oldPrincipal === undefined) return { allowed: false, reason: 'busy' };
+      if (oldIp !== null) ips.delete(oldIp);
+      if (oldPrincipal !== null) principals.delete(oldPrincipal);
     }
     if (useTrusted) {
       trustedState ||= { failures: 0, inFlight: 0, until: time + windowMs };

@@ -90,6 +90,21 @@ test('an ordinary success does not clear other source budgets', () => {
   assert.deepEqual(limiter.enter('192.0.2.1', 'mail', 'victim@example.org'), { allowed: false, reason: 'limit' });
 });
 
+test('a full idle tracking map admits a new source without growing', () => {
+  const limiter = createAuthLimiter({ maxTrackedIps: 2, maxTrackedPrincipals: 2, maxFailures: 1 });
+  for (const ip of ['192.0.2.1', '192.0.2.2']) {
+    const guess = limiter.enter(ip, 'mail', 'victim@example.org');
+    limiter.fail(guess);
+    limiter.release(guess);
+  }
+  const newcomer = limiter.enter('192.0.2.3', 'mail', 'victim@example.org');
+  assert.equal(newcomer.allowed, true);
+  limiter.release(newcomer);
+  const next = limiter.enter('192.0.2.4', 'mail', 'victim@example.org');
+  assert.equal(next.allowed, true);
+  limiter.release(next);
+});
+
 test('global IP attempt ceiling survives successes and principal changes', () => {
   let time = 0;
   const limiter = createAuthLimiter({ maxIpAttempts: 3, windowMs: 1000, now: () => time });
