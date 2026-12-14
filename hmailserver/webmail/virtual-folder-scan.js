@@ -31,9 +31,11 @@ function budgetFor(client, { now = Date.now, deadlineMs = VIRTUAL_SCAN_DEADLINE_
     const remaining = deadline - now();
     if (remaining <= 0) throw timedOut();
     let timer;
+    let expired = false;
     try {
       const timeout = new Promise((_, reject) => {
         timer = setTimeout(() => {
+          expired = true;
           client.socket?.destroy?.();
           reject(timedOut());
         }, remaining);
@@ -52,6 +54,9 @@ function budgetFor(client, { now = Date.now, deadlineMs = VIRTUAL_SCAN_DEADLINE_
       if (rows > maxRows || searchIds > maxSearchIds || estimatedBytes > maxBytes ||
           (Number.isFinite(wireBytes) && wireBytes > maxBytes)) throw exceeded();
       return value;
+    } catch (error) {
+      if (expired) throw timedOut();
+      throw error;
     } finally { clearTimeout(timer); }
   }
   return { run };

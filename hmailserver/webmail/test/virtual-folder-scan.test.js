@@ -99,8 +99,9 @@ test('request-wide fetched row and wire-byte budgets fail closed', async () => {
 test('total scan deadline destroys the IMAP socket and returns a retryable error', async () => {
   const { client, folders } = mailbox();
   let destroyed = 0;
-  client.socket.destroy = () => { destroyed++; };
-  client.status = () => new Promise(() => {});
+  let abortStatus;
+  client.socket.destroy = () => { destroyed++; abortStatus(new Error('socket closed')); };
+  client.status = () => new Promise((_, reject) => { abortStatus = reject; });
   await assert.rejects(scanVirtualFolder(client, folders, 'All Mail', { deadlineMs: 20 }), error =>
     error instanceof VirtualFolderLimitError && error.status === 503);
   assert.equal(destroyed, 1);
