@@ -111,6 +111,36 @@ test('known browser can verify while distributed guesses remain throttled', () =
   assert.deepEqual(unknown(), { allowed: false, reason: 'busy' });
 });
 
+test('known browser keeps a separate capped lane after shared IP and principal exhaustion', () => {
+  const ip = '192.0.2.10', address = 'victim@example.org';
+  const limiter = createAuthLimiter({ maxIpAttempts: 2, maxFailures: 1,
+    maxIpInFlight: 1, maxPrincipalInFlight: 1, maxTotalInFlight: 1,
+    maxTrustedFailures: 2, maxTrustedInFlight: 1, maxTrustedTotalInFlight: 1 });
+  const wrong = limiter.enter(ip, 'mail', address);
+  limiter.fail(wrong);
+  limiter.release(wrong);
+  const known = () => limiter.enter(ip, 'mail', address, { trustedKey: 'issued-cookie' });
+  const valid = known();
+  assert.equal(valid.allowed, true);
+  limiter.succeed(valid);
+  limiter.release(valid);
+  assert.deepEqual(limiter.enter(ip, 'mail', address), { allowed: false, reason: 'limit' }, 'trusted success must not clear ordinary failures');
+  const other = limiter.enter(ip, 'mail', 'other@example.org');
+  assert.equal(other.allowed, true);
+  const trusted = known();
+  assert.equal(trusted.allowed, true, 'trusted attempt bypasses shared IP, principal, and total in-flight ceilings');
+  assert.deepEqual(limiter.enter(ip, 'mail', address, { trustedKey: 'second-cookie' }), { allowed: false, reason: 'busy' });
+  limiter.fail(trusted);
+  limiter.release(trusted);
+  limiter.release(other);
+  const last = known();
+  assert.equal(last.allowed, true);
+  limiter.fail(last);
+  limiter.release(last);
+  assert.deepEqual(known(), { allowed: false, reason: 'limit' }, 'two wrong trusted attempts exhaust the browser lane');
+  assert.deepEqual(limiter.enter(ip, 'mail', address), { allowed: false, reason: 'limit' });
+});
+
 test('trusted recovery has its own small failure budget and reserved in-flight slot', () => {
   const limiter = createAuthLimiter({ maxSubjectFailures: 1, maxTrustedFailures: 2,
     maxSubjectInFlight: 1, maxTotalInFlight: 1, maxTrustedTotalInFlight: 1 });

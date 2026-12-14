@@ -16,6 +16,7 @@ test('only a successful issuance binds a secure host cookie to its principal', (
   assert.equal(store.claim(knownBrowser, 'admin', 'administrator'), id);
   assert.equal(store.claim(knownBrowser, 'mail', 'administrator'), undefined);
   assert.equal(store.claim(knownBrowser, 'admin', 'other'), undefined);
+  assert.equal(store.claim({ headers: { cookie: '__Host-kmsknown=' + 'b'.repeat(43) } }, 'admin', 'administrator'), undefined);
   assert.equal(store.claim({ headers: { cookie: `__Host-kmsknown=${id}; __Host-kmsknown=${id}` } }, 'admin', 'administrator'), undefined);
   time = 1001;
   assert.equal(store.claim(knownBrowser, 'admin', 'administrator'), undefined);

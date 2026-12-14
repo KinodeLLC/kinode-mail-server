@@ -264,8 +264,12 @@ namespace HM
          }
       case UTF16:
          {
-            size_t iChars = pBuffer->GetSize() / sizeof(TCHAR);
-            String sRetVal((const wchar_t*) pBuffer->GetCharBuffer() +1, iChars -1);
+            static_assert(sizeof(wchar_t) == 2, "UTF-16 text requires 16-bit wchar_t");
+            const size_t iChars = (pBuffer->GetSize() - 2) / sizeof(wchar_t);
+            String sRetVal;
+            sRetVal.resize(iChars);
+            if (iChars != 0)
+               memcpy(&sRetVal[0], unsigned_char_buffer + 2, iChars * sizeof(wchar_t));
             return sRetVal;
          }
       default:
@@ -646,5 +650,11 @@ namespace HM
       Assert::AreEqual("source", FileUtilities::ReadCompleteTextFile(sDst));
       FileUtilities::DeleteFile(sSrc);
       FileUtilities::DeleteFile(sDst);
+
+      String sUtf16 = FileUtilities::GetTempFileName();
+      const char utf16Text[] = {char(0xff), char(0xfe), 'A', 0, 'B', 0};
+      Assert::IsTrue(FileUtilities::WriteToFile(sUtf16, AnsiString(utf16Text, sizeof(utf16Text))));
+      Assert::AreEqual("AB", FileUtilities::ReadCompleteTextFile(sUtf16));
+      FileUtilities::DeleteFile(sUtf16);
    }
 }

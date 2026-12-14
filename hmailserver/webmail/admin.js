@@ -6,7 +6,7 @@ import { themes, themeCss } from './themes.js';
 import { loginDesigns } from './login-designs.js';
 import { networkGuide } from './network-guide.js';
 import { installMailServers } from './mail-server-installers.js';
-import { hmail } from './bundled-hmail.js';
+import { HmailBusyError, hmail } from './bundled-hmail.js';
 import { installBundledAdmin } from './bundled-admin.js';
 
 const publicPath = name => fileURLToPath(new URL('./public/' + name, import.meta.url));
@@ -31,7 +31,11 @@ export function installAdmin(app, api) {
   app.post('/admin/login', checkCsrf, authLimit('admin', req => bundled ? 'administrator' : req.body.username, false, async (req, res) => {
     let valid = false;
     if (bundled) {
-      try { await hmail('ping', String(req.body.password || '')); valid = true; } catch { /* Use the same error for an invalid password or unavailable COM service. */ }
+      try { await hmail('ping', String(req.body.password || '')); valid = true; }
+      catch (error) {
+        if (error instanceof HmailBusyError) return sendPage(req, res, 'Administrator login', form(req), error.message, 503);
+        /* Use the same error for an invalid password or unavailable COM service. */
+      }
     } else valid = await checkPassword(config.admin, req.body.username, req.body.password);
     if (!valid) {
       countFail(req);

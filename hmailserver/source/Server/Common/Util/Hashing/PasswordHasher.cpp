@@ -522,11 +522,8 @@ namespace HM
 
       AnsiString result;
 
-      // Built by concatenation rather than with AnsiString::Format. CStdStr::FormatV
-      // sizes its buffer by handing the format string to _vsctprintf, which in this
-      // build is the wide character variant - so a narrow format string is cast to
-      // wchar_t* and the resulting length is nonsense. The comment on FormatV says
-      // as much. Only the wide String::Format is safe to use.
+      // Built by concatenation so the encoded values are never interpreted as
+      // printf format arguments.
       switch (parameters.algorithm)
       {
       case AlgorithmArgon2id:

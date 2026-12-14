@@ -77,6 +77,8 @@
   "public/ribbon.css",
   "public/ribbon.js",
   "server.js",
+  "single-instance.js",
+  "single-instance.ps1",
   "session-store.js",
   "trusted-browser.js",
   "setup.js",

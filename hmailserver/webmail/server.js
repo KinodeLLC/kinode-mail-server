@@ -6,13 +6,13 @@ import nodemailer from 'nodemailer';
 import MailComposer from 'nodemailer/lib/mail-composer/index.js';
 import multer from 'multer';
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse } from '@simplewebauthn/server';
-import { loadPasskeyRecord, protectPassword, relyingParty, removePasskeyRecord, savePasskeyRecord, unprotectPassword, withPasskeyRecordLock } from './passkeys.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, writeFile, unlink } from 'node:fs/promises';
 import { installAdmin } from './admin.js';
-import { hmail } from './bundled-hmail.js';
+import { HmailBusyError, hmail } from './bundled-hmail.js';
 import { loginDesigns, resolveLoginDesign } from './login-designs.js';
 import { dataDir, readConfig, transportSettings } from './config.js';
+import { ensureSingleInstance } from './single-instance.js';
 import { readerColors } from './themes.js';
 import { renderMessageHtml } from './message-render.js';
 import { folderClient } from './folders.js';
@@ -31,6 +31,8 @@ import path from 'node:path';
 
 const app = express();
 const here = path.dirname(fileURLToPath(import.meta.url));
+await ensureSingleInstance(dataDir);
+const { loadPasskeyRecord, protectPassword, relyingParty, removePasskeyRecord, savePasskeyRecord, unprotectPassword, withPasskeyRecordLock } = await import('./passkeys.js');
 const config = await readConfig();
 const bundled = config.mode === 'bundled-hmail';
 if (bundled && process.env.KINODE_MAIL_BUNDLED_HMAIL !== '1') throw new Error('Bundled hMailServer mode must start through bundled-start.js.');
@@ -95,7 +97,10 @@ async function requireAdmin(req, res, next) {
   if (!req.session.admin || (bundled && !req.session.adminPassword)) return res.redirect('/admin/login');
   if (bundled) {
     try { await hmail('ping', req.session.adminPassword); }
-    catch { delete req.session.admin; delete req.session.adminPassword; sessionStore.reclassify(req.sessionId); return res.redirect('/admin/login'); }
+    catch (error) {
+      if (error instanceof HmailBusyError) return sendPage(req, res, 'Administrator busy', `<p>${esc(error.message)}</p>`, '', 503);
+      delete req.session.admin; delete req.session.adminPassword; sessionStore.reclassify(req.sessionId); return res.redirect('/admin/login');
+    }
   }
   next();
 }
