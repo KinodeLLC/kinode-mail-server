@@ -807,13 +807,23 @@ async function composeMessage(req, mail, requireComplete) {
   return { raw, recipients, draftUid, messageId };
 }
 app.post('/mail/send', requireMail, upload, checkCsrf, requireComposeMailbox(), async (req, res) => {
+  const { smtpAdmission, SmtpBusyError, SMTP_TIMEOUTS, sendSmtpWithDeadline } = await import('./smtp-work.js');
   const mail = req.composeMail;
-  const { raw, recipients, draftUid } = await composeMessage(req, mail, true);
-  const transport = nodemailer.createTransport({ ...transportSettings(config, 'smtp'), auth: { user: mail.address, pass: mail.password } });
-  try { await transport.sendMail({ envelope: { from: mail.address, to: recipients }, raw }); }
-  finally { transport.close(); }
+  let sent;
+  try {
+    sent = await smtpAdmission.run(mail.address, async () => {
+      const { raw, recipients, draftUid } = await composeMessage(req, mail, true);
+      const transport = nodemailer.createTransport({ ...transportSettings(config, 'smtp'), ...SMTP_TIMEOUTS,
+        auth: { user: mail.address, pass: mail.password } });
+      await sendSmtpWithDeadline(transport, { envelope: { from: mail.address, to: recipients }, raw });
+      return { raw, draftUid };
+    });
+  } catch (error) {
+    if (error instanceof SmtpBusyError) return sendPage(req, res, 'Mail server busy', `<p>${esc(error.message)}</p>`, '', 503);
+    throw error;
+  }
   let saved = true;
-  try { await withImap(mail, async client => { await ensureFolders(client); await client.append('Sent', raw, ['\\Seen']); if (draftUid) { const lock = await client.getMailboxLock('Drafts'); try { await client.messageDelete(String(draftUid), { uid: true }); } finally { lock.release(); } } }); }
+  try { await withImap(mail, async client => { await ensureFolders(client); await client.append('Sent', sent.raw, ['\\Seen']); if (sent.draftUid) { const lock = await client.getMailboxLock('Drafts'); try { await client.messageDelete(String(sent.draftUid), { uid: true }); } finally { lock.release(); } } }); }
   catch { saved = false; }
   res.redirect('/mail?message=' + url(saved ? 'Message sent' : 'Message sent; could not save a copy in Sent'));
 });
