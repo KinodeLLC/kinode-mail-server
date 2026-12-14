@@ -1,5 +1,7 @@
 # Kinode Mail Server
 
+[![Windows build and installer tests](https://github.com/KinodeLLC/kinode-mail-server/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/KinodeLLC/kinode-mail-server/actions/workflows/build.yml) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/KinodeLLC/kinode-mail-server/badge)](https://scorecard.dev/viewer/?uri=github.com/KinodeLLC/kinode-mail-server) [![AGPLv3](https://img.shields.io/badge/license-AGPLv3-blue)](LICENSE)
+
 ## Free Windows SMTP, IMAP, and POP3 mail server with webmail
 
 Kinode Mail Server brings [hMailServer](https://github.com/hmailserver/hmailserver) and [Kinode Mail](https://github.com/KinodeLLC/kinode-mail) into one source tree, one build, and one Windows installer. It runs the mail protocols, webmail, and web administration together as one installed product.
