@@ -59,14 +59,15 @@ test('global, per-session, per-IP and compose slots release after parsing or res
 
 test('slow anonymous bodies cannot consume the reserved compose lane', () => {
   const admission = createRequestBodyAdmission({ maxActive: 1, maxComposeActive: 1,
-    maxPerSession: 2, maxPerIp: 2 });
+    maxPerSession: 1, maxPerIp: 1, maxComposePerIp: 1 });
   const ordinary = request({ path: '/admin/login', type: 'application/x-www-form-urlencoded', sessionId: 'anonymous' });
+  ordinary.req.session = { csrf };
   admission.admit(ordinary.req, ordinary.res, () => {});
   const anotherOrdinary = request({ path: '/admin/login', type: 'application/x-www-form-urlencoded',
     sessionId: 'other-anonymous', ip: '192.0.2.2' });
   admission.admit(anotherOrdinary.req, anotherOrdinary.res, () => assert.fail('ordinary body exceeded its lane'));
   assert.equal(anotherOrdinary.res.statusCode, 429);
-  const compose = request({ sessionId: 'mailbox', ip: '192.0.2.3' });
+  const compose = request({ sessionId: 'anonymous', ip: '192.0.2.1' });
   let admitted = false;
   admission.admit(compose.req, compose.res, () => { admitted = true; });
   assert.equal(admitted, true);

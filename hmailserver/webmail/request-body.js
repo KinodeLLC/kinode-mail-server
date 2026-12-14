@@ -7,13 +7,14 @@ const MAX_APPEARANCE_BYTES = 512 * 1024;
 const composePaths = new Set(['/mail/send', '/mail/draft', '/mail/draft/autosave', '/mail/draft/discard']);
 
 export function createRequestBodyAdmission({ maxActive = 16, maxPerSession = 2, maxPerIp = 8,
-  maxComposeActive = 2, maxComposePerSession = 1, timeoutMs = 30 * 1000,
+  maxComposeActive = 2, maxComposePerSession = 1, maxComposePerIp = 2, timeoutMs = 30 * 1000,
   maxComposeBytes = MAX_COMPOSE_BODY_BYTES, maxJsonBytes = MAX_JSON_BYTES,
   maxFormBytes = MAX_FORM_BYTES, maxAppearanceBytes = MAX_APPEARANCE_BYTES } = {}) {
   let active = 0, composeActive = 0;
   const sessions = new Map();
   const ips = new Map();
   const composing = new Map();
+  const composeIps = new Map();
   function release(req) { req.bodyAdmission?.release(); }
   function admit(req, res, next) {
     if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
@@ -40,12 +41,16 @@ export function createRequestBodyAdmission({ maxActive = 16, maxPerSession = 2, 
     if (length !== undefined && (!/^\d+$/.test(length) || Number(length) > maxBytes)) return rejectEarly(413);
     const key = req.sessionId || req.ip || 'unknown';
     const ip = req.ip || req.socket?.remoteAddress || 'unknown';
-    if ((!compose && active >= maxActive) || (sessions.get(key) || 0) >= maxPerSession || (ips.get(ip) || 0) >= maxPerIp ||
-        (compose && (composeActive >= maxComposeActive || (composing.get(key) || 0) >= maxComposePerSession))) return rejectEarly(429);
+    const sessionCounts = compose ? composing : sessions;
+    const ipCounts = compose ? composeIps : ips;
+    if ((compose ? composeActive >= maxComposeActive || (sessionCounts.get(key) || 0) >= maxComposePerSession ||
+          (ipCounts.get(ip) || 0) >= maxComposePerIp :
+          active >= maxActive || (sessionCounts.get(key) || 0) >= maxPerSession ||
+          (ipCounts.get(ip) || 0) >= maxPerIp)) return rejectEarly(429);
     if (!compose) active++;
-    sessions.set(key, (sessions.get(key) || 0) + 1);
-    ips.set(ip, (ips.get(ip) || 0) + 1);
-    if (compose) { composeActive++; composing.set(key, (composing.get(key) || 0) + 1); }
+    if (compose) composeActive++;
+    sessionCounts.set(key, (sessionCounts.get(key) || 0) + 1);
+    ipCounts.set(ip, (ipCounts.get(ip) || 0) + 1);
     let done = false, received = 0;
     const close = status => {
       if (done || res.headersSent) return;
@@ -63,15 +68,11 @@ export function createRequestBodyAdmission({ maxActive = 16, maxPerSession = 2, 
       clearTimeout(timeout);
       req.off('data', count);
       if (!compose) active--;
-      const remaining = (sessions.get(key) || 1) - 1;
-      if (remaining) sessions.set(key, remaining); else sessions.delete(key);
-      const ipRemaining = (ips.get(ip) || 1) - 1;
-      if (ipRemaining) ips.set(ip, ipRemaining); else ips.delete(ip);
-      if (compose) {
-        composeActive--;
-        const left = (composing.get(key) || 1) - 1;
-        if (left) composing.set(key, left); else composing.delete(key);
-      }
+      if (compose) composeActive--;
+      const remaining = (sessionCounts.get(key) || 1) - 1;
+      if (remaining) sessionCounts.set(key, remaining); else sessionCounts.delete(key);
+      const ipRemaining = (ipCounts.get(ip) || 1) - 1;
+      if (ipRemaining) ipCounts.set(ip, ipRemaining); else ipCounts.delete(ip);
     };
     req.bodyAdmission = { release: finish, compose, multipart };
     req.on('data', count);
