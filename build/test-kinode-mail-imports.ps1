@@ -47,6 +47,7 @@ try {
     } finally { $ErrorActionPreference = $oldPreference }
     if ($stageExit -eq 0 -or $rejected -notmatch 'staging directory already exists' -or
         -not (Test-Path -LiteralPath (Join-Path $existing 'keep.txt'))) { throw 'An existing payload was not rejected without modification.' }
+    $global:LASTEXITCODE = 0
     Write-Output 'Kinode Mail import and fingerprint checks passed.'
 } finally {
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
