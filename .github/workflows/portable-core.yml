@@ -21,6 +21,7 @@ on:
       - master
       - 'claude/**'
       - 'feature/**'
+      - 'fix/**'
       - 'techdebt/**'
       - 'bugfix/**'
       - '[0-9]+.[0-9]+.[0-9]+'
