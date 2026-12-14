@@ -1606,6 +1606,20 @@ inline void ssupr(CT* pT, size_t nLen, const std::locale& loc=std::locale())
       return _vstprintf(pW, nCount, pFmtW, vl);
 	}
 
+	inline int ssformatlength(PCSTR pFmtA, va_list vl)
+	{
+#ifdef _MSC_VER
+      return _vscprintf(pFmtA, vl);
+#else
+      return vsnprintf(0, 0, pFmtA, vl);
+#endif
+	}
+
+	inline int ssformatlength(PCWSTR pFmtW, va_list vl)
+	{
+      return _vsctprintf(pFmtW, vl);
+	}
+
 
 
 // -----------------------------------------------------------------------------
@@ -2972,16 +2986,21 @@ public:
 
 	void FormatV(const CT* szFormat, va_list argList)
 	{
-      /*
-         MAJOR GOTCHA:
-            
-            This function will cause heap corruption if we
-            give it a ANSI format string, or a Unicode format
-            string with ANSI parameters. In debug, this will cause an assert.
-      */
-
-      // returns the number of characters, minus null separator
-      int nLen	= _vsctprintf((const wchar_t *) szFormat, argList);
+      // The length probe consumes a copy of the arguments. Select the narrow
+      // or wide formatter from CT instead of reinterpreting the format string.
+#ifdef _MSC_VER
+      va_list lengthArgs = argList;
+#else
+      va_list lengthArgs;
+      va_copy(lengthArgs, argList);
+#endif
+      int nLen = ssformatlength(szFormat, lengthArgs);
+      va_end(lengthArgs);
+      if (nLen < 0)
+      {
+         this->clear();
+         return;
+      }
 
 		ssvsprintf(GetBuffer(nLen), nLen+1, szFormat, argList);
 		ReleaseBuffer();

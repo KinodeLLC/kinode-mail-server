@@ -98,6 +98,13 @@ namespace
       }
    }
 
+   void TestStringFormatting()
+   {
+      HM::AnsiString narrow;
+      narrow.Format("%s %d", "mail", 42);
+      Check(narrow == "mail 42", "narrow format uses narrow length probe");
+   }
+
    void ReportFailures(const std::vector<HM::AnsiString> &reported)
    {
       for (const HM::AnsiString &failure : reported)
@@ -134,6 +141,7 @@ namespace
 int main()
 {
    TestMimeChar();
+   TestStringFormatting();
    TestSPF();
 
    if (failures > 0)
