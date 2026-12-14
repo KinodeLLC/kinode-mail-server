@@ -145,13 +145,13 @@ function imap(mail, limits = {}) {
   client.on('error', () => {});
   return client;
 }
-async function withImap(mail, fn, limits = {}) {
+async function withImap(mail, fn, limits = {}, admission = {}) {
   return imapAdmission.run(mail.address, async () => {
     const client = imap(mail, limits);
     await client.connect();
     try { if (fn) return await fn(await folderClient(client)); }
     finally { await client.logout().catch(() => {}); }
-  });
+  }, admission);
 }
 function validAddress(v) { return addressRe.test(v) && v.length <= 254; }
 function loginPage(req, title, address = '', message = '', designId) {
@@ -217,7 +217,7 @@ app.post('/mail/login', checkCsrf, authLimit('mail', req => req.body.address, fa
   const address = String(req.body.address || '').trim().toLowerCase(), password = String(req.body.password || '');
   if (!validAddress(address) || !password) return sendLoginPage(req, res, 'Sign in to your mailbox', address, 'Check the email address and password, then try again.', 401);
   try {
-    await withImap({ address, password });
+    await withImap({ address, password }, undefined, {}, { trusted: req.authAttempt?.usedTrusted === true });
     if (!sessionStore.canAddMailbox(address, req.sessionId)) return sendLoginPage(req, res, 'Sign in to your mailbox', address, 'Too many active sessions for this mailbox. Sign out on another device and try again.', 429);
     finishMailLogin(req, res, address, password);
     try {
@@ -306,8 +306,11 @@ app.post('/mail/passkeys/auth/verify', checkJsonCsrf, authLimit('passkey-auth', 
       key.counter = result.authenticationInfo.newCounter;
       await savePasskeyRecord(address, record);
       const password = await unprotectPassword(address, record.secret);
-      try { await withImap({ address, password }); }
-      catch { return res.status(401).json({ error: 'The mailbox password changed. Log in with your password to restore passkey access.' }); }
+      try { await withImap({ address, password }, undefined, {}, { trusted: req.authAttempt?.usedTrusted === true }); }
+      catch (error) {
+        if (error instanceof ImapBusyError) return res.status(503).json({ error: error.message });
+        return res.status(401).json({ error: 'The mailbox password changed. Log in with your password to restore passkey access.' });
+      }
       if (!sessionStore.canAddMailbox(address, req.sessionId)) return res.status(429).json({ error: 'Too many active sessions for this mailbox. Sign out on another device and try again.' });
       finishMailLogin(req, res, address, password);
       res.json({ ok: true });
