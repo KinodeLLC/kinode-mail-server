@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.dirname(fileURLToPath(new URL('../bundled-start.js', import.meta.url)));
 const original = 'https://github.com/KinodeLLC/kinode-mail';
-const combined = 'https://github.com/ExposingTheBadge/kinode-mail-server';
+const combined = 'https://github.com/KinodeLLC/kinode-mail-server';
 
 async function freePort() {
   const server = createServer();
