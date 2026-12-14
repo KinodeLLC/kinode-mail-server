@@ -55,7 +55,7 @@ const getPage = async path => {
   const response = await fetch(`${appBase}${path}`, { headers: { cookie } });
   const html = await response.text();
   if (!response.ok || !html.includes('class="mail-ribbon"')) throw new Error(`Fixture page failed: ${path} (${response.status})`);
-  return html.replace(/<script\b[^>]*><\/script>/g, '').replace('href="/brand.css"', 'href="/theme.css"');
+  return html.replace('href="/brand.css"', 'href="/theme.css"');
 };
 const pages = {
   inbox: await getPage('/mail/message?folder=INBOX&uid=9'),
@@ -68,7 +68,8 @@ const staticServer = createServer(async (req, res) => {
     const request = new URL(req.url, `http://127.0.0.1:${capturePort}`);
     const theme = themes.find(item => item.id === request.searchParams.get('theme')) || themes[0];
     if (request.pathname === '/inbox' || request.pathname === '/compose') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
+        'content-security-policy': "default-src 'self'; script-src 'none'; connect-src 'none'; style-src 'self' 'unsafe-inline'" });
       res.end(pages[request.pathname.slice(1)].replace('href="/theme.css"', `href="/theme.css?theme=${theme.id}"`));
       return;
     }
@@ -90,7 +91,7 @@ const staticServer = createServer(async (req, res) => {
       return;
     }
     res.writeHead(404); res.end();
-  } catch (error) { res.writeHead(500); res.end(String(error)); }
+  } catch (error) { console.error('Screenshot fixture request failed:', error); res.writeHead(500); res.end('Internal Server Error'); }
 });
 await new Promise(ok => staticServer.listen(capturePort, '127.0.0.1', ok));
 console.log(`Fixture ready: http://127.0.0.1:${capturePort}/inbox?theme=charcoal`);
