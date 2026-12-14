@@ -40,7 +40,8 @@ if (bundled && process.env.KINODE_MAIL_BUNDLED_HMAIL !== '1') throw new Error('B
 const sessionStore = createSessionStore({ origin: config.origin });
 const { sessions } = sessionStore;
 const authLimiter = createAuthLimiter();
-const trustedBrowsers = createTrustedBrowserStore({ secure: () => config.origin.startsWith('https:') });
+const trustedBrowsers = createTrustedBrowserStore({ secure: () => config.origin.startsWith('https:'), directory: path.join(dataDir, 'trusted-browsers') });
+await trustedBrowsers.ready;
 const passkeyChallengeLimiter = createAuthLimiter({ maxIpAttempts: 600 });
 const messageWork = createMessageWorkLimiter();
 const imapAdmission = createImapAdmission();
@@ -134,8 +135,8 @@ async function revokeMailboxSessions(address, deleted = false) {
       sessionStore.reclassify(id);
     }
     await removePasskeyRecord(address);
-    trustedBrowsers.revoke('mail', address);
-    trustedBrowsers.revoke('passkey-auth', address);
+    await trustedBrowsers.revoke('mail', address);
+    await trustedBrowsers.revoke('passkey-auth', address);
   });
   if (deleted) await unlink(mailboxSettingsPath(address)).catch(error => { if (error.code !== 'ENOENT') throw error; });
 }
@@ -204,14 +205,15 @@ app.get('/admin/preview/login/:design', requireAdmin, (req, res) => {
   return res.type('html').send(loginPage(req, 'Sign in to your mailbox', '', '', req.params.design));
 });
 app.get('/mail/login', (req, res) => req.session.mail && req.query.add !== '1' ? res.redirect('/mail') : sendLoginPage(req, res, req.session.mail ? 'Add a mailbox' : 'Sign in to your mailbox', String(req.query.address || '').slice(0, 254)));
-function finishMailLogin(req, res, address, password) {
+async function finishMailLogin(req, res, address, password) {
   req.session.mailAccounts ||= {};
   if (!req.session.mailAccounts[address] && Object.keys(req.session.mailAccounts).length >= 10) delete req.session.mailAccounts[Object.keys(req.session.mailAccounts)[0]];
   req.session.mailAccounts[address] = { address, password };
   req.session.mail = req.session.mailAccounts[address];
   sessionStore.rotate(req, res);
   clearFail(req);
-  trustedBrowsers.issue(req, res, 'mail', address, ['passkey-auth']);
+  try { await trustedBrowsers.issue(req, res, 'mail', address, ['passkey-auth']); }
+  catch (error) { console.error('Could not save trusted browser:', error); }
 }
 app.post('/mail/login', checkCsrf, authLimit('mail', req => req.body.address, false, async (req, res) => {
   const address = String(req.body.address || '').trim().toLowerCase(), password = String(req.body.password || '');
@@ -219,7 +221,7 @@ app.post('/mail/login', checkCsrf, authLimit('mail', req => req.body.address, fa
   try {
     await withImap({ address, password }, undefined, {}, { trusted: req.authAttempt?.usedTrusted === true });
     if (!sessionStore.canAddMailbox(address, req.sessionId)) return sendLoginPage(req, res, 'Sign in to your mailbox', address, 'Too many active sessions for this mailbox. Sign out on another device and try again.', 429);
-    finishMailLogin(req, res, address, password);
+    await finishMailLogin(req, res, address, password);
     try {
       await withPasskeyRecordLock(address, async () => {
         const record = await loadPasskeyRecord(address);
@@ -312,7 +314,7 @@ app.post('/mail/passkeys/auth/verify', checkJsonCsrf, authLimit('passkey-auth', 
         return res.status(401).json({ error: 'The mailbox password changed. Log in with your password to restore passkey access.' });
       }
       if (!sessionStore.canAddMailbox(address, req.sessionId)) return res.status(429).json({ error: 'Too many active sessions for this mailbox. Sign out on another device and try again.' });
-      finishMailLogin(req, res, address, password);
+      await finishMailLogin(req, res, address, password);
       res.json({ ok: true });
     });
   } catch (error) { if (error instanceof ImapBusyError) return res.status(503).json({ error: error.message }); countFail(req); res.status(401).json({ error: 'Could not verify this passkey or security key.' }); }
@@ -971,5 +973,5 @@ app.use((error, req, res, next) => {
   if (error instanceof multer.MulterError) return sendPage(req, res, 'Attachment limit', '<p>Attach up to three files, each no larger than 4 MB, and try again.</p><p><a href="/mail/compose">Back to compose</a></p>', '', 400);
   sendPage(req, res, 'Mail error', '<p>Could not complete the request. Please try again.</p><p><a href="/">Home</a></p>', '', 500);
 });
-setInterval(() => { sessionStore.prune(); authLimiter.prune(); passkeyChallengeLimiter.prune(); trustedBrowsers.prune(); messageWork.prune(); }, 60000).unref();
+setInterval(() => { sessionStore.prune(); authLimiter.prune(); passkeyChallengeLimiter.prune(); trustedBrowsers.prune().catch(error => console.error('Could not prune trusted browsers:', error)); messageWork.prune(); }, 60000).unref();
 app.listen(config.port, config.bind, () => console.log('Webmail listening on ' + config.bind + ':' + config.port));
