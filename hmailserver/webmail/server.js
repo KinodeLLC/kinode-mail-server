@@ -10,7 +10,7 @@ import { loadPasskeyRecord, protectPassword, relyingParty, removePasskeyRecord, 
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, writeFile, unlink } from 'node:fs/promises';
 import { installAdmin } from './admin.js';
-import { hmail } from './bundled-hmail.js';
+import { HmailBusyError, hmail } from './bundled-hmail.js';
 import { loginDesigns, resolveLoginDesign } from './login-designs.js';
 import { dataDir, readConfig, transportSettings } from './config.js';
 import { readerColors } from './themes.js';
@@ -95,7 +95,10 @@ async function requireAdmin(req, res, next) {
   if (!req.session.admin || (bundled && !req.session.adminPassword)) return res.redirect('/admin/login');
   if (bundled) {
     try { await hmail('ping', req.session.adminPassword); }
-    catch { delete req.session.admin; delete req.session.adminPassword; sessionStore.reclassify(req.sessionId); return res.redirect('/admin/login'); }
+    catch (error) {
+      if (error instanceof HmailBusyError) return sendPage(req, res, 'Administrator busy', `<p>${esc(error.message)}</p>`, '', 503);
+      delete req.session.admin; delete req.session.adminPassword; sessionStore.reclassify(req.sessionId); return res.redirect('/admin/login');
+    }
   }
   next();
 }
