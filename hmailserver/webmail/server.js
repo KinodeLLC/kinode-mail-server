@@ -23,6 +23,7 @@ import { createAuthLimiter } from './auth-limiter.js';
 import { createTrustedBrowserStore } from './trusted-browser.js';
 import { matchesComposeMailbox, snapshotMailbox } from './compose-mailbox.js';
 import { MessageLimitError, createMessageWorkLimiter, fetchBoundedMessage, parseBoundedMessage } from './message-limits.js';
+import { createMessageResponseAdmission, sendMessageBuffer } from './message-response.js';
 import { ImapBusyError, createImapAdmission, createUnreadPoller } from './imap-work.js';
 import { budgetEnvelopeRows, ENVELOPE_IMAP_LIMITS, EnvelopeLimitError, fetchBoundedEnvelopeRows } from './envelope-budget.js';
 import { readUnreadCounts, scanVirtualFolder, VirtualFolderLimitError } from './virtual-folder-scan.js';
@@ -47,6 +48,7 @@ await trustedBrowsers.ready;
 await pruneStaleComposeUploads(dataDir).catch(error => console.error('Could not remove stale upload temp files:', error));
 const passkeyChallengeLimiter = createAuthLimiter({ maxIpAttempts: 600 });
 const messageWork = createMessageWorkLimiter();
+const messageResponses = createMessageResponseAdmission();
 const imapAdmission = createImapAdmission();
 const virtualScanAdmission = createImapAdmission({ maxActive: 4, maxPerMailbox: 1 });
 const unreadPoller = createUnreadPoller();
@@ -669,13 +671,14 @@ async function getRawSource(mail, folder, uid, parse = false) {
     } finally { lock.release(); }
   }));
 }
-app.get('/mail/message', requireMail, async (req, res) => {
+app.get('/mail/message', requireMail, messageResponses.admit, async (req, res) => {
   const folder = String(req.query.folder || 'INBOX'), uid = Number(req.query.uid);
   if (!Number.isSafeInteger(uid) || uid < 1) throw new Error('Invalid message');
   if (folder.toLowerCase() === 'drafts') return res.redirect(`/mail/compose?draft=${uid}`);
   const m = await getParsed(req.session.mail, folder, uid);
   const data = await folderData(req.session.mail, folder);
-  res.type('html').send(mailWorkspace(req, folder, data, { uid, mail: m }));
+  res.type('html');
+  await sendMessageBuffer(res, mailWorkspace(req, folder, data, { uid, mail: m }));
 });
 app.post('/mail/mark-read', requireMailJson, checkJsonCsrf, async (req, res) => {
   const mail = req.session.mail;
@@ -692,14 +695,15 @@ app.post('/mail/mark-read', requireMailJson, checkJsonCsrf, async (req, res) => 
   if (req.session.mail !== mail) return res.sendStatus(409);
   res.sendStatus(204);
 });
-app.get('/mail/original', requireMail, async (req, res) => {
+app.get('/mail/original', requireMail, messageResponses.admit, async (req, res) => {
   const folder = String(req.query.folder || 'INBOX'), uid = Number(req.query.uid);
   if (!Number.isSafeInteger(uid) || uid < 1) throw new Error('Invalid message');
   const { source, parsed } = await getRawSource(req.session.mail, folder, uid, req.query.download !== '1');
   res.set('Cache-Control', 'no-store').set('X-Content-Type-Options', 'nosniff');
   if (req.query.download === '1') {
     res.set('Content-Disposition', `attachment; filename="message-${uid}.eml"`);
-    return res.type('message/rfc822').send(source);
+    res.type('message/rfc822');
+    return sendMessageBuffer(res, source);
   }
   const detailRows = [
     ['Message ID', parsed.messageId || ''], ['Date', parsed.date?.toLocaleString() || ''],
@@ -711,9 +715,10 @@ app.get('/mail/original', requireMail, async (req, res) => {
   const preview = source.subarray(0, previewLimit).toString('utf8');
   const truncated = source.length > previewLimit;
   res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'");
-  res.type('html').send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Original message · ${esc(config.name)}</title><style>html{color-scheme:dark}body{margin:0;background:#171b20;color:#e8edf4;font:14px/1.5 system-ui,Arial,sans-serif}main{max-width:1200px;margin:auto;padding:24px}a{color:#ff950d}header{display:flex;gap:20px;align-items:center;flex-wrap:wrap}h1{margin:0;font-size:24px}table{border-collapse:collapse;width:100%;margin:24px 0}th,td{border:1px solid #39424d;padding:9px 12px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{width:130px;color:#b8c2cf}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0f1318;border:1px solid #39424d;border-radius:8px;padding:18px;max-height:65vh;overflow:auto}small{color:#b8c2cf}</style></head><body><main><header><h1>Original message</h1><a href="/mail/message?folder=${url(folder)}&uid=${uid}">Back to message</a><a href="${href}&download=1">Download original (.eml)</a></header><table>${detailRows}</table><small>Raw source${truncated ? ` · Showing the first ${previewLimit.toLocaleString()} bytes of ${source.length.toLocaleString()} bytes. Download the .eml for the full message.` : ''}</small><pre>${esc(preview)}</pre></main></body></html>`);
+  res.type('html');
+  await sendMessageBuffer(res, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Original message · ${esc(config.name)}</title><style>html{color-scheme:dark}body{margin:0;background:#171b20;color:#e8edf4;font:14px/1.5 system-ui,Arial,sans-serif}main{max-width:1200px;margin:auto;padding:24px}a{color:#ff950d}header{display:flex;gap:20px;align-items:center;flex-wrap:wrap}h1{margin:0;font-size:24px}table{border-collapse:collapse;width:100%;margin:24px 0}th,td{border:1px solid #39424d;padding:9px 12px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{width:130px;color:#b8c2cf}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0f1318;border:1px solid #39424d;border-radius:8px;padding:18px;max-height:65vh;overflow:auto}small{color:#b8c2cf}</style></head><body><main><header><h1>Original message</h1><a href="/mail/message?folder=${url(folder)}&uid=${uid}">Back to message</a><a href="${href}&download=1">Download original (.eml)</a></header><table>${detailRows}</table><small>Raw source${truncated ? ` · Showing the first ${previewLimit.toLocaleString()} bytes of ${source.length.toLocaleString()} bytes. Download the .eml for the full message.` : ''}</small><pre>${esc(preview)}</pre></main></body></html>`);
 });
-app.get('/mail/render', requireMail, async (req, res) => {
+app.get('/mail/render', requireMail, messageResponses.admit, async (req, res) => {
   const folder = String(req.query.folder || 'INBOX'), uid = Number(req.query.uid);
   if (!Number.isSafeInteger(uid) || uid < 1) throw new Error('Invalid message');
   const m = await getParsed(req.session.mail, folder, uid);
@@ -723,18 +728,19 @@ app.get('/mail/render', requireMail, async (req, res) => {
   res.removeHeader('X-Frame-Options');
   res.setHeader('Content-Security-Policy', `default-src 'none'; img-src data:${req.query.images === '1' ? ' https:' : ''}; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'`);
   res.setHeader('Referrer-Policy', 'no-referrer');
-  res.type('html').send(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;color-scheme:${palette.light ? 'light' : 'dark'};background:transparent;color:${palette.text};font:15px/1.5 Arial,sans-serif;overflow-wrap:anywhere}body{padding:24px}table{max-width:100%}img{max-width:100%}a{color:${palette.link}}</style>${rendered.styles}</head><body>${html}</body></html>`);
+  res.type('html');
+  await sendMessageBuffer(res, `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;color-scheme:${palette.light ? 'light' : 'dark'};background:transparent;color:${palette.text};font:15px/1.5 Arial,sans-serif;overflow-wrap:anywhere}body{padding:24px}table{max-width:100%}img{max-width:100%}a{color:${palette.link}}</style>${rendered.styles}</head><body>${html}</body></html>`);
 });
-app.get('/mail/attachment', requireMail, async (req, res) => {
+app.get('/mail/attachment', requireMail, messageResponses.admit, async (req, res) => {
   const folder = String(req.query.folder || 'INBOX'), uid = Number(req.query.uid), index = Number(req.query.index);
   if (!Number.isSafeInteger(uid) || uid < 1 || !Number.isSafeInteger(index) || index < 0) throw new Error('Invalid attachment');
   const m = await getParsed(req.session.mail, folder, uid), a = m.attachments[index];
   if (!a) throw new Error('Attachment not found');
   res.setHeader('Content-Type', 'application/octet-stream');
   res.setHeader('Content-Disposition', `attachment; filename="${(a.filename || 'attachment').replace(/[^a-zA-Z0-9._-]/g, '_')}"`);
-  res.send(a.content);
+  await sendMessageBuffer(res, a.content);
 });
-app.get('/mail/compose', requireMail, async (req, res) => {
+app.get('/mail/compose', requireMail, messageResponses.admit, async (req, res) => {
   const selectedMail = req.session.mail;
   const mail = snapshotMailbox(selectedMail);
   const compose = { to: String(req.query.to || '').slice(0, 500), cc: '', bcc: '', subject: String(req.query.subject || '').slice(0, 300), text: '', html: '', attachments: [] };
@@ -768,7 +774,8 @@ app.get('/mail/compose', requireMail, async (req, res) => {
   const folder = req.query.draft ? 'Drafts' : 'INBOX';
   const data = await folderData(mail, folder);
   if (req.session.mail !== selectedMail) return res.sendStatus(409);
-  res.type('html').send(mailWorkspace(req, folder, data, null, compose, null, mail));
+  res.type('html');
+  await sendMessageBuffer(res, mailWorkspace(req, folder, data, null, compose, null, mail));
 });
 function parseRecipients(value) { return String(value || '').split(/[;,]/).map(s => s.trim().toLowerCase()).filter(Boolean); }
 function draftAddressText(draft, field) {

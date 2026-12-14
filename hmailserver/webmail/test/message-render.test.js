@@ -94,3 +94,27 @@ test('oversized sender CSS is dropped before parsing', () => {
   assert.doesNotMatch(result.body, /font-family:/);
   assert.match(result.body, /color:#[0-9a-f]{6}/);
 });
+
+test('many small anchors and deeply nested markup show a bounded notice', () => {
+  for (const html of ['<a></a>'.repeat(12001), '<div>'.repeat(40) + '</div>'.repeat(40)]) {
+    const result = renderMessageHtml({ html, attachments: [] });
+    assert.equal(result.styles, '');
+    assert.match(result.body, /too complex to display/);
+    assert.ok(Buffer.byteLength(result.body) < 200);
+  }
+});
+
+test('complex sender CSS selectors are dropped', () => {
+  const selectors = Array.from({ length: 513 }, (_, index) => `.item${index}`).join(',');
+  const result = renderMessageHtml({ html: `<style>${selectors}{color:red}</style><p>Readable</p>`, attachments: [] });
+  assert.equal(result.styles, '');
+  assert.equal(result.body, '<p>Readable</p>');
+});
+
+test('CID and anchor transforms cannot exceed the final HTML budget', () => {
+  const content = Buffer.alloc(520 * 1024, 97);
+  const html = '<img src="cid:repeat@example">'.repeat(23) + '<a></a>'.repeat(10000);
+  const result = renderMessageHtml({ html, attachments: [{ contentId: '<repeat@example>', contentType: 'image/png', content }] });
+  assert.equal(result.styles, '');
+  assert.ok(result.body.includes('too complex to display'), 'expected the bounded notice');
+});
