@@ -30,7 +30,7 @@ if ($CheckDirectory) {
       if ($ownerTrusted -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value) {
         throw 'The data directory path has an untrusted owner.'
       }
-      # The data directory must not disclose the key or admit other writers.
+      # The data directory must not let another identity open or replace the lock.
       # Ancestors only need to prevent replacement of the path beneath them.
       $danger = if ($first) { 0xD0157L } else { 0xD0040L }
       foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
@@ -38,26 +38,26 @@ if ($CheckDirectory) {
         if ($trusted -contains $rule.IdentityReference.Value) { continue }
         if (-not $first -and ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
         if (([int64]$rule.FileSystemRights -band $danger) -ne 0) {
-          throw 'The data directory path grants another identity access to the lock key or directory.'
+          throw 'The data directory path grants another identity access to the lock file or directory.'
         }
       }
       $first = $false
     }
-    $keyPath = Join-Path $Directory '.single-instance-key'
-    if (Test-Path -LiteralPath $keyPath) {
-      $keyItem = Get-Item -LiteralPath $keyPath -Force
-      if ($keyItem.PSIsContainer -or ($keyItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw 'The data directory lock key is not a regular file.'
+    $lockPath = Join-Path $Directory '.single-instance-lock'
+    if (Test-Path -LiteralPath $lockPath) {
+      $lockItem = Get-Item -LiteralPath $lockPath -Force
+      if ($lockItem.PSIsContainer -or ($lockItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw 'The data directory lock is not a regular file.'
       }
-      $keyAcl = [IO.File]::GetAccessControl($keyPath)
-      if ($ownerTrusted -notcontains $keyAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value) {
-        throw 'The data directory lock key has an untrusted owner.'
+      $lockAcl = [IO.File]::GetAccessControl($lockPath)
+      if ($ownerTrusted -notcontains $lockAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value) {
+        throw 'The data directory lock has an untrusted owner.'
       }
-      foreach ($rule in $keyAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+      foreach ($rule in $lockAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
         if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
         if ($trusted -contains $rule.IdentityReference.Value) { continue }
-        if (([int64]$rule.FileSystemRights -band 0xD0007L) -ne 0) {
-          throw 'The data directory lock key grants another identity access.'
+        if (([int64]$rule.FileSystemRights -band 0xD0117L) -ne 0) {
+          throw 'The data directory lock grants another identity access.'
         }
       }
     }
@@ -67,14 +67,18 @@ if ($CheckDirectory) {
     exit 1
   }
 }
-$Key = [Console]::In.ReadLine()
-if ($null -eq $Key -or $Key -cnotmatch '^[a-f0-9]{64}$') { throw 'Invalid data directory lock key.' }
-
-$created = $false
-$mutex = [System.Threading.Mutex]::new($true, "Global\KinodeMail-$Key", [ref]$created)
-if (-not $created) {
+$encodedDirectory = [Console]::In.ReadLine()
+if (-not $encodedDirectory) { throw 'Missing data directory.' }
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+$Directory = $utf8.GetString([Convert]::FromBase64String($encodedDirectory))
+$lockPath = Join-Path $Directory '.single-instance-lock'
+$lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
+try {
+  $lock.Lock(0, 1)
+} catch [IO.IOException] {
+  $lock.Dispose()
+  if (([int]$_.Exception.HResult -band 0xFFFF) -ne 33) { throw }
   [Console]::Out.WriteLine('BUSY')
-  $mutex.Dispose()
   exit 3
 }
 
@@ -83,6 +87,6 @@ try {
   [Console]::Out.Flush()
   while ($null -ne [Console]::In.ReadLine()) { }
 } finally {
-  $mutex.ReleaseMutex()
-  $mutex.Dispose()
+  $lock.Unlock(0, 1)
+  $lock.Dispose()
 }
