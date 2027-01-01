@@ -1,30 +1,10 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { link, lstat, mkdir, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('./single-instance.ps1', import.meta.url));
 let instance;
-
-async function lockKey(directory) {
-  const file = path.join(directory, '.single-instance-key');
-  const temporary = path.join(directory, `.single-instance-key.${randomBytes(16).toString('hex')}.tmp`);
-  try {
-    await writeFile(temporary, randomBytes(32).toString('hex'), { flag: 'wx', mode: 0o600 });
-    // Publishing a complete file with an exclusive hard link lets concurrent
-    // starters select the same key. A crash before the link leaves no bad key.
-    try { await link(temporary, file); }
-    catch (error) { if (error.code !== 'EEXIST') throw error; }
-  } finally {
-    await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
-  }
-  const state = await lstat(file);
-  if (!state.isFile() || state.isSymbolicLink()) throw new Error('Kinode Mail data directory lock key must be a regular file.');
-  const key = await readFile(file, 'utf8');
-  if (!/^[a-f0-9]{64}$/.test(key)) throw new Error('Kinode Mail data directory lock key is invalid.');
-  return key;
-}
 
 export async function acquireSingleInstance(directory, { platform = process.platform, launch = spawn,
   onLost = error => { console.error(error.message); process.exit(1); } } = {}) {
@@ -38,7 +18,6 @@ export async function acquireSingleInstance(directory, { platform = process.plat
     '-Directory', physicalPath, '-CheckDirectory'], { windowsHide: true, encoding: 'utf8', timeout: 10000 });
   if (check.error || check.status !== 0) throw new Error('Kinode Mail data directory is not private: ' +
     (check.stderr?.trim() || check.error?.message || 'ACL check failed.'));
-  const key = await lockKey(physicalPath);
   const child = launch(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script],
     { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   let ready = false, stopping = false, closed = false, lost = false;
@@ -90,7 +69,7 @@ export async function acquireSingleInstance(directory, { platform = process.plat
       else fail(new Error(errors.trim() || `Kinode Mail data directory lock failed (exit ${code}).`));
     });
     child.stdin.on('error', error => ready ? reportLost(error) : fail(error));
-    try { child.stdin.write(`${key}\n`); }
+    try { child.stdin.write(`${Buffer.from(physicalPath, 'utf8').toString('base64')}\n`); }
     catch (error) { fail(error); }
   });
 }
